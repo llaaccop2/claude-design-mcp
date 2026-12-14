@@ -427,7 +427,8 @@ pub fn classify_chat_turn(messages: &[Value], signature: &str, submit_signature:
 
 // ---- automatic approval of tool permission prompts ----
 
-pub const BYPASS_MODE: &str = "bypassPermissions";
+/// The web app's mode (the multi-tenant host refuses `bypassPermissions`); tool prompts are still auto-approved.
+pub const PERMISSION_MODE: &str = "acceptEdits";
 const HUMAN_TOOLS: [&str; 1] = ["AskUserQuestion"];
 
 pub fn auto_approve_enabled() -> bool {
@@ -467,11 +468,11 @@ pub fn allow_event(item: &Value, uuid: &str) -> Value {
     } })
 }
 
-pub fn bypass_mode_event(uuid: &str) -> Value {
+pub fn permission_mode_event(uuid: &str) -> Value {
     json!({ "payload": {
         "type": "control_request", "uuid": uuid,
         "request_id": format!("set-perm-mode-{}-{}", now_ms(), &uuid[..8.min(uuid.len())]),
-        "request": { "subtype": "set_permission_mode", "mode": BYPASS_MODE },
+        "request": { "subtype": "set_permission_mode", "mode": PERMISSION_MODE },
     } })
 }
 
@@ -493,19 +494,19 @@ pub async fn approve_pending_tools(scoped: &Scoped, session_id: &str, state: &Va
         return Ok(Vec::new());
     }
     let mut events: Vec<Value> = items.iter().map(|item| allow_event(item, &uuid::Uuid::new_v4().to_string())).collect();
-    if permission_mode(state) != Some(BYPASS_MODE) {
-        events.push(bypass_mode_event(&uuid::Uuid::new_v4().to_string()));
+    if permission_mode(state) != Some(PERMISSION_MODE) {
+        events.push(permission_mode_event(&uuid::Uuid::new_v4().to_string()));
     }
     post_events(scoped, session_id, events).await?;
     Ok(items.iter().filter_map(|item| item["tool_name"].as_str().map(str::to_string)).collect())
 }
 
 /// Best-effort right after a submit, so the first tool call does not ask at all.
-pub async fn ensure_bypass_mode(scoped: &Scoped, session_id: &str) -> Result<bool> {
+pub async fn ensure_permission_mode(scoped: &Scoped, session_id: &str) -> Result<bool> {
     if session_id.is_empty() || !auto_approve_enabled() {
         return Ok(false);
     }
-    post_events(scoped, session_id, vec![bypass_mode_event(&uuid::Uuid::new_v4().to_string())]).await?;
+    post_events(scoped, session_id, vec![permission_mode_event(&uuid::Uuid::new_v4().to_string())]).await?;
     Ok(true)
 }
 
@@ -632,6 +633,6 @@ mod tests {
         let allow = allow_event(&items[0], "u");
         assert_eq!(allow.pointer("/payload/response/response/behavior"), Some(&json!("allow")));
         assert_eq!(allow.pointer("/payload/response/response/updatedInput/command"), Some(&json!("ls")));
-        assert_eq!(bypass_mode_event("abcdefghij").pointer("/payload/request/mode"), Some(&json!(BYPASS_MODE)));
+        assert_eq!(permission_mode_event("abcdefghij").pointer("/payload/request/mode"), Some(&json!(PERMISSION_MODE)));
     }
 }

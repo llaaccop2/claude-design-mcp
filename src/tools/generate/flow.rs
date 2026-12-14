@@ -54,7 +54,7 @@ pub(crate) trait Ops: Send + Sync {
     fn resolve_design_by_name(&self, name: &str) -> impl Future<Output = Result<Value>> + Send;
     /// The account's Design Systems as `(id, title)`.
     fn design_systems(&self) -> impl Future<Output = Result<Vec<(String, String)>>> + Send;
-    fn ensure_bypass_mode(&self, session_id: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn ensure_permission_mode(&self, session_id: &str) -> impl Future<Output = Result<bool>> + Send;
     /// Wait (30 s) until the prompt shows up in the session's events or the worker starts.
     fn confirm_submitted(&self, session_id: &str, before: usize) -> impl Future<Output = Result<()>> + Send;
     /// Wait for the turn to settle (`waitForArtifactTurn`); returns the settled fields.
@@ -220,14 +220,14 @@ pub(crate) async fn send_prompt<O: Ops>(ops: &O, prompt: &Prompt<'_>) -> Result<
     ops.call(requests::post_events(prompt.session_id, requests::prompt_events(prompt, new_id))).await.map(drop)
 }
 
-/// Unattended runs: switch the Cowork session to bypassPermissions as soon as the prompt lands. A
+/// Unattended runs: switch the Cowork session to `acceptEdits` (as the web app does) as soon as the prompt lands. A
 /// failure only loses the head start: design_check still answers any prompt that appears.
-async fn bypass_permissions<E: Env>(env: &E, ops: &E::Ops, project_id: &str, session_id: Option<&str>) {
+async fn set_permission_mode<E: Env>(env: &E, ops: &E::Ops, project_id: &str, session_id: Option<&str>) {
     let Some(session_id) = session_id.filter(|id| !id.is_empty()) else { return };
-    match ops.ensure_bypass_mode(session_id).await {
-        Ok(true) => env.log("artifacts.bypass_mode_set", json!({ "projectId": project_id, "sessionId": session_id })),
+    match ops.ensure_permission_mode(session_id).await {
+        Ok(true) => env.log("artifacts.permission_mode_set", json!({ "projectId": project_id, "sessionId": session_id })),
         Ok(false) => {}
-        Err(error) => env.log("artifacts.bypass_mode_failed", json!({ "projectId": project_id, "sessionId": session_id, "error": format!("{error:#}") })),
+        Err(error) => env.log("artifacts.permission_mode_failed", json!({ "projectId": project_id, "sessionId": session_id, "error": format!("{error:#}") })),
     }
 }
 
@@ -390,7 +390,7 @@ async fn create_steps<E: Env>(env: &E, ops: &E::Ops, args: &CreateArgs, created:
     *sent = true;
     env.update_entry(&project_id, json!({ "pendingCreateAt": null }))?;
     ops.confirm_submitted(&session_id, 0).await?;
-    bypass_permissions(env, ops, &project_id, Some(&session_id)).await;
+    set_permission_mode(env, ops, &project_id, Some(&session_id)).await;
     env.update_entry(&project_id, submit_patch(Map::new(), None, &baseline, env.now(), 1))?;
     let echo = match system {
         Some((_, name)) => Map::from_iter([("designSystem".to_string(), json!(name))]),
@@ -482,7 +482,7 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
         let context = prompt_context(project_id, ArtifactNote::Existing, system_id.as_deref());
         send_prompt(ops, &Prompt { session_id, text: &text, context: Some(&context), attachments: &[], set_model, set_effort }).await?;
         ops.confirm_submitted(session_id, before).await?;
-        bypass_permissions(env, ops, project_id, Some(session_id)).await;
+        set_permission_mode(env, ops, project_id, Some(session_id)).await;
         let (location, patch, workspace, count) = match (chat_id, target.chat_humans) {
             (Some(chat_id), Some(humans)) => {
                 let patch = Map::from_iter([("sessionId".into(), Value::Null), ("surface".into(), json!("chat")), ("chatId".into(), json!(chat_id))]);
@@ -696,8 +696,8 @@ pub(crate) mod tests {
         async fn design_systems(&self) -> Result<Vec<(String, String)>> {
             Ok(self.systems.clone())
         }
-        async fn ensure_bypass_mode(&self, session_id: &str) -> Result<bool> {
-            self.record(format!("bypass:{session_id}"));
+        async fn ensure_permission_mode(&self, session_id: &str) -> Result<bool> {
+            self.record(format!("permission-mode:{session_id}"));
             Ok(true)
         }
         async fn confirm_submitted(&self, session_id: &str, before: usize) -> Result<()> {
@@ -811,7 +811,7 @@ pub(crate) mod tests {
                 "events",
                 "index-ready",
                 "confirm",
-                "bypass:cse_test",
+                "permission-mode:cse_test",
                 "index-submit",
                 "monitor:id"
             ]
@@ -1021,7 +1021,7 @@ pub(crate) mod tests {
         let patch = fake.last_patch();
         assert_eq!((patch["sessionId"].as_str(), patch["promptCountAtSubmit"].as_u64()), (Some(session.as_str()), Some(2)));
         assert!(patch.get("surface").is_none());
-        assert!(fake.calls().contains(&format!("bypass:{session}")));
+        assert!(fake.calls().contains(&format!("permission-mode:{session}")));
     }
 
     #[tokio::test]

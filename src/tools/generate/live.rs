@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 use super::flow::{Env, Ops, settled_fields};
 use super::requests::{Api, Request};
 use crate::api::{Scoped, Upload, ccr_request, design_api_request, encode, fetch_file_bytes, frame_request, media_type_for, upload_file};
-use crate::artifacts::conversation::{ccr_session_path, ensure_bypass_mode, find_workspace_session_id, is_real_prompt, read_all_events, read_chat_messages};
+use crate::artifacts::conversation::{
+    ccr_session_path, ensure_permission_mode, find_workspace_session_id, is_real_prompt, read_all_events, read_chat_messages,
+};
 use crate::artifacts::{Manifest, TypeSlugs, check, get_manifest, index, resolve_design, resolve_session_id, resolve_type_slugs};
 use crate::session::{Session, ensure_session, hold_operation_page, with_operation_page, with_rpc_page};
 use crate::util::{env_ms, log_event, now_ms};
@@ -209,8 +211,8 @@ impl Ops for LiveOps {
             .collect()
     }
 
-    async fn ensure_bypass_mode(&self, session_id: &str) -> Result<bool> {
-        ensure_bypass_mode(&self.scoped, session_id).await
+    async fn ensure_permission_mode(&self, session_id: &str) -> Result<bool> {
+        ensure_permission_mode(&self.scoped, session_id).await
     }
 
     async fn confirm_submitted(&self, session_id: &str, before: usize) -> Result<()> {
