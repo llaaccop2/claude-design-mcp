@@ -20,8 +20,8 @@ is made by Claude Design on your account.
   `design_usage`, `design_pull`, `design_preview`) are verified against the live claude.ai service.
 - The write tools (`design_create`, `design_iterate`, `design_edit`, `design_variants`,
   `design_system_sync`) call the claude.ai APIs mapped in [docs/unofficial-api.md](docs/unofficial-api.md)
-  and are covered by unit tests. The live checks listed in
-  [section 4](docs/unofficial-api.md#4-what-the-mcp-write-tools-do-now) of that document are still pending.
+  and are covered by unit tests. They were checked live on 2026-12-15 (results in
+  [section 4](docs/unofficial-api.md#4-what-the-mcp-write-tools-do-now) of that document).
 
 ## How it works
 
@@ -56,6 +56,18 @@ claude-design-mcp login
 A Chrome window opens on claude.ai. Sign in; the window closes and the profile is kept in
 `~/.cache/claude-design-mcp/chrome-profile`. A second account: `claude-design-mcp login --account sub`
 (or any lowercase name, which registers a new account).
+
+An account can also live in a browser you already run, reached through its DevTools WebSocket
+(for example a CDP relay):
+
+```sh
+claude-design-mcp login --account work --ws 'ws://127.0.0.1:9333/devtools/browser/<id>?token={token}' --token-file ~/.relay-token
+```
+
+This only records the endpoint (`{token}` is read from `--token-file` on each connection, so the
+token is never stored) and checks the sign-in once; no window opens. The server never launches or
+closes that browser and never touches its tabs: it works in background pages it opens itself and
+closes them when idle or on exit.
 
 ## Use it from an MCP client
 

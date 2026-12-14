@@ -13,6 +13,11 @@ plus every chunk listed in the shell manifest `shell-files-<hash>.json` (about 1
 files), was downloaded and searched statically. No prompt was sent and nothing was
 created, renamed, deleted, uploaded or published.
 
+**Live tests (later on 2026-12-15).** The write paths were then exercised on a second
+account, through its own background tab in an already-running browser: throw-away designs,
+one Design System and their sessions were created, prompted and deleted again. Results are
+tagged `verified (live)` below.
+
 > The chat requested for this capture returned `404 chat_conversation_not_found` (the
 > artifact manifest also returned 404) for the signed-in account, so the capture used
 > another Design chat of the same account. The second account's profile was signed out.
@@ -21,6 +26,8 @@ created, renamed, deleted, uploaded or published.
 
 - `verified (captured)`: the request was seen in this capture, or issued as a GET, and
   the response shape below is the one observed.
+- `verified (live)`: sent in the live tests; the request and the response shape below were
+  observed.
 - `verified (existing impl)`: the Node or Rust implementation already calls it successfully.
   It was not re-issued here.
 - `found in bundle`: the request builder exists in the shipped JavaScript. The method, path
@@ -120,16 +127,15 @@ Evidence: captured while a Design chat loaded (the composer's design-system pick
 PUT body `{ artifact_slug: <dsArtifactId> }` or `{ none: true }`. DELETE clears the user default.
 Evidence: `cb18d18c…-packc0N5258991433.js`: `` `/api/frame/types/${…}/default/user?${new URLSearchParams({org:o})}` ``, `{method:"PUT",…,body:JSON.stringify(r==="none"?{none:!0}:{artifact_slug:r})}`, logged as `design_system_own_default_write_failed`.
 
-**POST `/api/frame/types/<typeSlug>/create?org=<org>[&idempotency_key=<uuid>]`** · `found in bundle`, response `unverified`
+**POST `/api/frame/types/<typeSlug>/create?org=<org>[&idempotency_key=<uuid>]`** · `verified (live)`
 Creates a new artifact of a type: a Design with `<designTypeSlug>`, a Design System with `<dsTypeSlug>`.
 Headers: `X-Frame-CP: go`, `X-Frame-Surface`, `X-Frame-Platform: web`, `X-Frame-Thumb-Host: 1`, `X-Frame-Thumb-Session: 1`, `X-Frame-Client-Version`, `X-Frame-Session-Id`, `Content-Type: application/json`, `anthropic-client-platform: web_claude_ai`, `anthropic-client-version`.
-Body: `{ title: string, target_type_version: null, entrypoint: string, conversation_uuid?: <chatId> }`. Entrypoints seen: `page_menu`, `row_actions`, `slash_command`, `design_system_picker`.
-Response (from the caller): `{ slug: <artifactId>, … }` on success. On failure the status is 403/404/422 with a `reason`. With an idempotency key, a repeat answers `existing`.
+Body: `{ title: string, target_type_version: null, entrypoint: string, conversation_uuid?: <chatId> }`. Entrypoints seen: `page_menu`, `row_actions`, `slash_command`, `design_system_picker`, and `template` (the Design card on the Artifacts page, title `"Untitled"`).
+Response `200 { slug: <artifactId>, title, type: {slug, target, current}, version, seq, history: [], manifest: { <path>: {sha256, size, contentType, src} }, capabilities: {…}, owned, owner_account_id, contract, … }`. A repeat with the same idempotency key answers `200` with the same `slug` and `replayed: true`. On failure the status is 403/404/422 with a `reason`.
 Evidence: `code-pack-00988-LaBAWn7Q.js` and `c534569db-RON9JEYy.js`: `a:"/api/frame/types/"+encodeURIComponent(e)+"/create?org="+…+"&idempotency_key="…, b:"POST", … d:JSON.stringify({title:r,target_type_version:null,entrypoint:a,conversation_uuid:…})`. The caller in `cb18d18c…-packc0N5258991433.js` reads `H.slug` and logs `frame_create_from_type_failed`, `frame_create_from_type_chat_failed`, `frame_create_from_type_task_failed`.
-Live test: create one Design with `entrypoint:"page_menu"` and a fresh `idempotency_key`, record the response body, then `DELETE /api/frame/<slug>`.
 
 **GET `/api/frame/<artifactId>?via=user_open&bk=initial&actor=id&vt=1[&rw=1]`** · `verified (captured)`
-The manifest. Keys observed: `viewerPath, viewerOrigin, kind, ver, assetToken, syncToken, files: [{path, size, contentType, sha256, src: {slug, ver}}], fileCount, title, favicon, icon, tint, perm{…}, author{account_uuid, email}, created_at, updated_at, live, history: [<ver>…], last_edit: { chat|cowork: [<cse>] }, dbUsage, assetUsage, runtime, capabilities{artifact, assets, comments, db, downloads, paste, room, sample, user}, appFlags{…}, consent{…}, handoffToken, consentToken`. The web app reads `manageServer` (the artifact MCP endpoint and token) and other tokens out of it when present. They were not present in this capture.
+The manifest. Keys observed: `viewerPath, viewerOrigin, kind, ver, assetToken, syncToken, files: [{path, size, contentType, sha256, src: {slug, ver}}], fileCount, title, favicon, icon, tint, perm{…}, author{account_uuid, email}, created_at, updated_at, live, history: [<ver>…], last_edit: { chat|cowork: [<cse>] }, dbUsage, assetUsage, runtime, capabilities{artifact, assets, comments, db, downloads, paste, room, sample, user}, appFlags{…}, consent{…}, handoffToken, consentToken`. The web app reads `manageServer` (the artifact MCP endpoint and token) and other tokens out of it when present. It was absent in this capture and also, live, in the `rw=1` manifest of an owned Design. `last_edit` is set for Designs worked on in a chat (`last_edit.chat: [<cse>]`, the chat's Cowork session); Designs whose session was started with the API had no `last_edit`.
 `bk=probe` (also `via=hover_card|model_read|share_link`) returns a lighter variant. A missing artifact returns `404` with body `Not found\n`.
 
 **GET `/api/frame/versions/<artifactId>`** · `verified (captured)`
@@ -170,7 +176,7 @@ The client sends `{"kind":"join","slug":<artifactId>}`. The server answers
 new version is published), `{"kind":"roster",…}` and presence messages. This is a push signal
 for "new version published".
 
-**Artifact MCP: POST `/api/artifacts/mcp?org=<org>`** (and `/api/artifacts/mcp/data`) · `found in bundle`, `unverified`
+**Artifact MCP: POST `/api/artifacts/mcp?org=<org>`** (and `/api/artifacts/mcp/data`) · `found in bundle`, not reachable
 A JSON-RPC MCP endpoint (`tools/call` with `{name, arguments}`). The web app prefers it for
 `rename_artifact` and `delete_artifact` and falls back to the REST routes above. It is
 authorized with a token from the manifest's `manageServer`. The tool names are those of the
@@ -185,7 +191,7 @@ The captured chat history shows the inputs Claude used: `read_file {slug, path}`
 `publish_files {title, icon, files: [{path, as}]}`. Paths in `publish_files` refer to files in
 the session sandbox, so a client outside the sandbox cannot use it as-is.
 Evidence: `shared-030-D35qDu2u.js`: `zs=new F([["publish_version","publish"],["edit_version","publish"],["publish_files","publish"],…])`. `frame-shell-common-Csavq89a.js`: `Mg="/api/artifacts/mcp"`, `Ig(e,"rename_artifact",{slug:e,title:n},r)`.
-Live test: read a manifest of an owned artifact in `rw=1` mode and check for `manageServer`. If it is present, call `tools/list` only.
+Live: the `rw=1` manifest of an owned Design carried no `manageServer`, so there is no token for this endpoint and it was not called.
 
 **Telemetry the UI sends on its own** (captured; not needed by the MCP): `POST /api/frame/page-health/<artifactId>`, `POST /api/frame/telemetry`, `POST /api/frame/track`, `POST /claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/ReportViewing`, `POST /api/organizations/<org>/chat_conversations/<chatId>/read_state {"state":"read"}`, `POST /api/event_logging/v2/batch`.
 
@@ -194,19 +200,17 @@ Live test: read a manifest of an owned artifact in `rw=1` mode and check for `ma
 A Design System is an artifact of type `<dsTypeSlug>`.
 
 - **List**: `GET /api/frame/types/<dsTypeSlug>/instances?limit=200` (§2.1) · `verified (captured)`.
-- **Create**: `POST /api/frame/types/<dsTypeSlug>/create` with `entrypoint:"design_system_picker"` (§2.1) · `found in bundle`.
+- **Create**: `POST /api/frame/types/<dsTypeSlug>/create` with `entrypoint:"design_system_picker"` (§2.1) · `verified (live)`.
 - **User default**: `PUT/DELETE /api/frame/types/<dsTypeSlug>/default/user` (§2.1) · `found in bundle`.
-- **Attach to a chat**: the chat settings key `design_systems` · `found in bundle`, value shape `unverified`.
+- **Attach to a chat**: the chat settings key `design_systems` · `found in bundle`, not used by the Design chat (live).
   It is sent in the create-conversation settings (`…,design_systems:e.design_systems,started_as_artifact_type_id:e.started_as_artifact_type_id,…` in `shared-978-AJ3a5x0h.js` and similar chunks).
   It is mirrored in the protobuf conversation settings as `designSystems?` next to `startedWithArtifact {artifactId, typeId}` and `startedAsArtifactTypeId` (message `#7.38.8` in `code-pack-04907-s_FNec5d.js`). The captured chats had `design_systems: null`.
-- **Attach to a Cowork session**: `PUT /v1/code/sessions/<cse>` with body `{ client_metadata: { design_systems: { ids: [<dsArtifactId>…], at: <ms> } } }` · `found in bundle`, `unverified`.
+  Live: picking a Design System in a new Design chat sent no request. On send, the choice travelled only inside the `PerformAction` message, as a hidden note: "The user wants what you make in this session — decks, designs, pages — built with their design system at https://claude.ai/code/artifact/<dsArtifactId> (selected on the Artifacts page); treat that as their explicit instruction …", followed by reading rules (`project/README.md`, else `project/tokens.json`, the README's card index, …). Afterwards the chat's `settings.design_systems` was still `null` and its Cowork session had no `client_metadata`.
+- **Attach to a Cowork session**: `PUT /v1/code/sessions/<cse>` with body `{ client_metadata: { design_systems: { ids: [<dsArtifactId>…], at: <ms> } } }` · `verified (live)`: `GET /v1/code/sessions/<cse>` returns the same `client_metadata.design_systems {ids, at}`. A design turn in that session (prompt with the hidden note above) read the Design System's files before publishing.
   Evidence: `h(e.rawFetch,e.orgUuid,t,{client_metadata:{design_systems:c}},r)` with the warning `"[design systems] not kept with the task: the list cannot be written whole"` (ids capped at 200).
 - **Composer deep link**: the new-design composer encodes its picks as `?create=<pickId>&ds=<id,id>|none` (`query:k.cgwPickId&&new URLSearchParams({create:k.cgwPickId,...k.cgwPickDs&&{ds:k.cgwPickDs.join()||"none"}})`) · `found in bundle`.
   This is a URL a browser could open with the picks preset. It is not an API.
 
-Live test: after 13:00 KST, pick a Design System in the composer once, send a short prompt, then
-`GET chat_conversations/<chatId>` (chat surface) or `GET /v1/code/sessions/<cse>` (Cowork) and record
-the exact `design_systems` value.
 
 ### 2.3 Chats (REST, `/api/organizations/<org>/...`)
 
@@ -225,14 +229,15 @@ Returns `null` when idle. Otherwise it is an object with `approval_key` (a tool 
 
 **GET `chat_conversations/<chatId>/serving`** · `verified (captured)`
 Response `{ workspace_served, source: "ccrproxy", workspace_session_id: <cse>, workspace_upgrade_boundary_index, send_refusal?: { remedy, message, unavailable_actions: [CONVERSATION_USER_ACTION_SEND_MESSAGE, …] }, takes_side_questions }`.
-Design chats are backed by a CCR (Cowork) session. A non-null `send_refusal` means the web app will not send in this chat. The captured older Design chat had `remedy:"reopen"`, meaning it must be reopened in the new environment.
+Design chats are backed by a CCR (Cowork) session. The captured older Design chat had `send_refusal {remedy:"reopen"}`. Live, a brand-new Design chat that the web app had just sent to answered the same `send_refusal {remedy:"reopen", unavailable_actions:[…SEND_MESSAGE…]}`: it concerns the legacy REST send, not whether the chat can take prompts, and is not a usable signal.
 
 **GET `chat_conversations/<chatId>/composer_notices`** · `verified (captured)`
 Response `{ notices: [], removed_notice_ids: [] }`.
 
-**POST `chat_conversations`** · `found in bundle`
+**POST `chat_conversations`** · `verified (live)` (sent by the web app)
 Creates a chat bound to an artifact. Body
 `{ uuid: <new chatId>, name: "", name_is_placeholder?: true, model?: <modelId>, started_with_artifact: { artifact_uuid: <artifactId> }, started_as_artifact_type_id?: <typeSlug>, chat_memory_mode?: "disabled", design_systems?: …, paprika_mode?, is_temporary?, project_uuid? }`.
+Live, the Design card on the Artifacts page sent `{ uuid, name: "", model, started_as_artifact_type_id: <designTypeSlug>, started_with_artifact: { artifact_uuid, type_id } }` right after `create` (`entrypoint:"template"`), then opened `/chat/<chatId>?artifact=<artifactId>`.
 Evidence: `frame-shell-chrome-hKwTmY_d.js`: `d(l,{uuid:s,name:r,name_is_placeholder:!0,started_with_artifact:{artifact_uuid:e},chat_memory_mode:"disabled"},"application/json")`. A second builder has `{name:i?.name??"",model,started_with_artifact:{artifact_uuid:n.toLowerCase()},started_as_artifact_type_id:i.startedAsTypeId}`.
 
 **POST `chat_conversations/<chatId>/completion`** (`Accept: text/event-stream`) · `found in bundle`
@@ -241,7 +246,7 @@ Sends a turn. The body for the artifact "ask" flow:
 The main composer sends `{ prompt, parent_message_uuid, timezone, locale, model?, attachments: [{file_name, extracted_content}], files: [<file_uuid>], sync_sources, turn_message_uuids: {human_message_uuid, assistant_message_uuid}, completion_request_id, rendering_mode: "messages", create_conversation_params?: {…settings, is_temporary, project_uuid}, pending_upload_keys? }`.
 Stream events: `message_start`, `content_block_start|delta|stop` (`text_delta`, `input_json_delta`, `flag_delta`), `message_delta`, `message_stop`, `message_limit`, `error`, `ping`.
 Evidence: `frame-shell-chrome-hKwTmY_d.js`: `` d(`${u}/completion`,{prompt:…,timezone:…,rendering_mode:"messages",attachments:[],files:[],tools:[],tool_allowlist:["Artifact","view"],artifact_only:e},"text/event-stream") ``. `shared-474-C1AteHd7.js`: `a={...a,...A,completion_request_id:_,…,rendering_mode:"messages",…,create_conversation_params:b,…pending_upload_keys:i.keys}`.
-Note: Design chats are CCR-served (`/serving`), and the web composer may send them through the Connect RPC path below instead. Live test: in a fresh Design chat, send one short prompt from the UI and record whether `/completion` or `ConversationService/*` carries it.
+Live: the Design chat composer does not use `/completion`. It sends with `ConversationService/PerformAction` (Connect RPC, `application/proto`); the proxy turns that into a `user` event on the chat's Cowork session (§2.4), whose `content` is three text blocks: the hidden artifact note (`<system-reminder>Context the user's app attached to this message:</system-reminder>` + `<system-reminder>The user just created a new, empty Design artifact at https://claude.ai/code/artifact/<artifactId> … update it in place … do not create or publish a new artifact unless the user explicitly asks for one …</system-reminder>`, plus the Design System note when one is picked), a timezone reminder, then the prompt. The web app also posts `set_max_thinking_tokens 31999`, `apply_flag_settings {switchModelsOnFlag:true}`, `set_permission_mode acceptEdits` and `claim_session`.
 
 **POST `chat_conversations/<chatId>/stop_response`** · `found in bundle`
 Body `{ completion_request_id }`. `404` is accepted as "already stopped".
@@ -260,7 +265,7 @@ Not recommended for the MCP: it needs hand-written protobuf for messages with un
 
 ### 2.4 Cowork sessions (CCR v2)
 
-**POST `/api/organizations/<org>/cowork/sessions`** · `found in bundle`
+**POST `/api/organizations/<org>/cowork/sessions`** · warm path `verified (live)`, inline `message` `found in bundle`
 Starts a Cowork session, optionally with the first message. JSON body (all optional except as noted):
 ```
 { message?: string, message_uuid?: <uuid>, surface?: string, origin_artifact_id?: <artifactId>,
@@ -275,7 +280,7 @@ Starts a Cowork session, optionally with the first message. JSON body (all optio
 Response `{ session: { id: <cse>, bound_device_uuid?, tags: [...], config: { model } } }`. With `origin_artifact_id`, the tags include `config:origin-artifact:<artifactId>`.
 `title:"__warming__"` without `message` pre-warms a session (the `warmRemoteCoworkSession` path). The first message then goes through `/events`.
 Evidence: `shared-075-flUYMx4t.js`, function `startRemoteCoworkSession`: `` e_(e.rawFetch)(`/api/organizations/${e.orgUuid}/cowork/sessions`,{method:"POST",…body:ed({…message:r.a,…message_uuid:r.b,…surface,…origin_artifact_id:r.c,…model,…effort_level:t.m,…extended_thinking_enabled,…title,…permission_mode,…started_as_artifact_type_id:t.G.id,…timezone,…images:t.n.map(e=>({base64:e.base64,media_type:e.mimeType})),…file_attachments:t.b,…})}) ``, and `a.c?.includes(`config:origin-artifact:${t.F.toLowerCase()}`)`.
-Live test: start one session with `{message:"Say OK", origin_artifact_id:<a test artifact>, model, effort_level:"low"}`. Record the response and whether `GET /api/frame/<artifactId>` lists the session in `last_edit`. Then `DELETE /v1/code/sessions/<cse>`.
+Live: the warm path (`title:"__warming__"`, then `PUT {add_tags:["config:origin-artifact:<id>"]}`, `PUT {title}` and the opening `/events` batch) worked; the tag alone did not make Claude publish into that artifact (see the artifact note in §4). The artifact's `last_edit` did not list such a session.
 
 **GET `/v1/code/sessions/<cse>[?omit_bound_device=true]`** · `verified (captured)`
 The response is wrapped in `{ response_shape: {…} }` with keys `id, status, status_bucket, worker_status, connection_status, last_event_at, title, tags, config: { model, effort_level, permission_mode, append_system_prompt, mcp_connector_ids }, external_metadata: { artifacts: [{artifact_id, kind, title, url, updated_at}], model, last_served_model, permission_mode, usage: {input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd}, context_usage, rate_limit_info: {status, rateLimitType, resetsAt, isUsingOverage}, post_turn_summary }, requires_action_details_list: [], post_turn_summary, environment_kind, …`.
@@ -283,7 +288,7 @@ The response is wrapped in `{ response_shape: {…} }` with keys `id, status, st
 **GET `/v1/code/sessions/<cse>/events?limit=N[&cursor=…][&sort_order=desc][&exclude_types=…]`** · `verified (captured)`
 Response `{ data: [{ event_id, event_type: user|assistant|system|result|…, sequence_num, created_at, source, sent_by_account_id, device_attestation_status, payload: {type, uuid, session_id, message?, …} }], next_cursor, resume_cursor }`.
 
-**POST `/v1/code/sessions/<cse>/events`** · control events `verified (existing impl)`, user message `found in bundle`
+**POST `/v1/code/sessions/<cse>/events`** · `verified (live)`
 Body `{ events: [ { payload: <event>, user_declared_urls?: [...] } ] }`. One batch can mix control requests and the user message. The web app's follow-up/opening send is, in order:
 ```
 { payload: { type: "control_request", request_id: "set-perm-mode-<id>", request: { subtype: "set_permission_mode", mode } } }
@@ -294,12 +299,13 @@ Body `{ events: [ { payload: <event>, user_declared_urls?: [...] } ] }`. One bat
              message: { role: "user", content: <string | content blocks> },
              file_attachments?: [...], staged_files?: [...] } }
 ```
-Other control subtypes: `interrupt` (stop the turn), `rename_session {title}`, `mcp_toggle {serverName, enabled}`, `initialize`, `add_directory`, `reload_skills`, `reload_plugins`, `attach_device_signature`. Answers to tool prompts are `control_response` (already implemented in `auto-approve`).
+Response `{ results: [{ event_id, sequence_num, duplicate }], attestation_feedback }`. `content` as an array of `{type:"text", text}` blocks was accepted. `set_permission_mode` with `bypassPermissions` is answered by a `control_response` error: "The multi-tenant host does not accept bypassPermissions; a tenant may not disable the permission gate"; the web app uses `acceptEdits`, and tool prompts still need `control_response` approvals.
+Other control subtypes: `interrupt` (stop the turn; live: `control_response success`, a `result` with `subtype:"error_during_execution"`, and `worker_status:"idle"` within 2 s), `rename_session {title}`, `mcp_toggle {serverName, enabled}`, `initialize`, `add_directory`, `reload_skills`, `reload_plugins`, `attach_device_signature`. Answers to tool prompts are `control_response` (already implemented in `auto-approve`).
 Evidence: `shared-282-CCZDwhfm.js`: `` d.push({payload:{type:"control_request",request_id:`set-model-${q()}`,request:{subtype:"set_model",model:a}}}),u&&d.push(bi(u)),n.B!==void 0&&d.push(ci(n.B)) ``, `function fv(t,n,r,a){return[…,{payload:{type:"user",uuid:a,session_id:t,parent_tool_use_id:null,message:{role:"user",content:nu(r,n.n,n.r)},…file_attachments:n.b,…staged_files:n.s},userDeclaredUrls:n.w}]}`, `function bi(h,r,a){…request:{subtype:"apply_flag_settings",settings:{effortLevel:h}}…}`, `function ci(h,r){…request:{subtype:"set_max_thinking_tokens",max_thinking_tokens:h?31999:0}…}`. Interrupt: `` Pu(r,t,lA(t),`interrupt-${Date.now()}-…`,{subtype:"interrupt"},…) ``.
-Live test: in an idle test session, post `[set_model, apply_flag_settings, user "Say OK"]`. Confirm a new `user` event and `worker_status != idle`, then a `result` event.
+Live: `[apply_flag_settings{effortLevel}, set_model, user]` in an idle session changed `config.model`, `config.effort_level`, `external_metadata.model` and `last_served_model`, and the turn ended with a `result`.
 
-**PUT `/v1/code/sessions/<cse>`** · `found in bundle`
-Body `{ title }` or `{ client_metadata: {...} }`. Evidence: `async function aW(e,r,s,t,i){var a=await vW(e,r,sm(s),t,{method:"PUT",…});…q("updateCcrV2Session")`.
+**PUT `/v1/code/sessions/<cse>`** · `verified (live)`
+Body `{ title }`, `{ add_tags: [...] }` or `{ client_metadata: {...} }`. Evidence: `async function aW(e,r,s,t,i){var a=await vW(e,r,sm(s),t,{method:"PUT",…});…q("updateCcrV2Session")`.
 
 **DELETE `/v1/code/sessions/<cse>`** · `verified (existing impl)` (create-cleanup in `generate.mjs`). Optional device-attestation query.
 
@@ -321,9 +327,8 @@ Evidence: `` fetch(`/api/${encodeURIComponent(e.org)}/upload`,{method:"POST",cre
 
 **POST `/api/organizations/<org>/projects/<projectId>/upload`** (multipart `file`) · `found in bundle`.
 
-**POST `/api/organizations/<org>/cowork/attachments`** (multipart `file`) · `found in bundle`
-Cowork composer attachments. The result presumably feeds `file_attachments`. Evidence: `` i=`/api/organizations/${n}/cowork/attachments`;return Pt(e,i,r,a,l) `` with `Pt` → `n.append("file",…)`, `method:"POST"`.
-Live test: upload one tiny PNG and record the response, then use it in a Cowork `file_attachments` send.
+**POST `/api/organizations/<org>/cowork/attachments`** (multipart `file`) · `verified (live)`
+Cowork composer attachments. Response `{ uuid, file_uuid, file_name, file_kind (image|…), media_type, size_bytes, success, created_at, path, sanitized_name, user_uuid }`; the object goes as-is into the `user` event's `file_attachments`, and the file appears in the session sandbox under `/mnt/user-data/uploads/` (a PNG and a zip were tested). Evidence: `` i=`/api/organizations/${n}/cowork/attachments`;return Pt(e,i,r,a,l) `` with `Pt` → `n.append("file",…)`, `method:"POST"`.
 
 **Chat direct filestore upload** · `found in bundle`
 1. `POST /api/organizations/<org>/conversations/<chatId>/files/prepare-upload` with body `{ files: [{ name, media_type, size_bytes_hint }] }`. Response `{ uploads: [{ filesystem_id, path, file_uuid, file_name }] }`.
@@ -370,23 +375,23 @@ The live per-session rate limit is in `external_metadata.rate_limit_info` of `GE
 
 ### 3.2 Create a new Design and send the first prompt (model, effort, Design System)
 
-Reconstructed from the bundles (`useCreateArtifactFromType` and the Cowork starter). `found in bundle`, `unverified` end to end.
+Reconstructed from the bundles (`useCreateArtifactFromType` and the Cowork starter) and checked live: the Cowork warm path as the MCP uses it (§4), and the chat path as the web app's Design card uses it (§2.3).
 
 1. `POST /api/frame/types/<designTypeSlug>/create?org=<org>&idempotency_key=<uuid>` with `{ title, target_type_version: null, entrypoint }` returns `slug` = `<artifactId>`. Then `POST /api/frame/retitle/<artifactId>` if the title must change (the Node flow already does this).
 2. The web app then opens the work surface, chosen by gates and the `preferChat` option:
    - **Cowork** (URL `/cowork/<cse>?artifact=<artifactId>`): `POST /api/organizations/<org>/cowork/sessions` with `{ message, message_uuid, origin_artifact_id: <artifactId>, started_as_artifact_type_id: <designTypeSlug>, model, effort_level, extended_thinking_enabled?, timezone, file_attachments?/images?, title? }`. Alternatively, warm first (`title:"__warming__"`) and post the opening batch to `/events` as in §2.4.
    - **Chat** (URL `/chat/<chatId>?artifact=<artifactId>`): `POST chat_conversations` with `{ uuid, name, model, started_with_artifact: {artifact_uuid}, started_as_artifact_type_id, design_systems? }`, then `POST …/completion`. Alternatively, the CCR-backed chat path (`startEmptyChatAtCcr`), whose send goes through Connect RPC (§2.3).
 3. Design System: chat settings `design_systems` (chat), or `PUT /v1/code/sessions/<cse> { client_metadata: { design_systems: { ids, at } } }` (Cowork). The web app does this when the type declares design systems (`er(m).designSystems&&Un(q)`).
-4. The current MCP then posts `set_permission_mode: bypassPermissions` to the session `events` so tool prompts do not block (implemented).
+4. The current MCP then posts `set_permission_mode: bypassPermissions` to the session `events`. The multi-tenant host refuses it (§2.4), so tool prompts are answered by auto-approval instead.
 
 ### 3.3 Follow-up prompt
 
 - **Cowork**: one `POST /v1/code/sessions/<cse>/events` with optional `set_model` / `apply_flag_settings{effortLevel}` / `set_max_thinking_tokens` control requests followed by the `type:"user"` event (§2.4). Only send when `GET /v1/code/sessions/<cse>` shows `worker_status:"idle"`.
-- **Chat**: `POST chat_conversations/<chatId>/completion` with `parent_message_uuid = current_leaf_message_uuid`. First check `GET …/serving`: a non-null `send_refusal` means this chat cannot take sends.
+- **Chat**: the web app sends with `ConversationService/PerformAction` (protobuf). The MCP posts the same `/events` batch to the chat's `workspace_session_id` (from `GET …/serving`; its `send_refusal` is ignored, §2.3). Live, that turn ran and updated the artifact, but the prompt did not appear in the chat transcript (`chat_messages` unchanged, not shown in the chat UI).
 
 ### 3.4 Attach files
 
-- Cowork: upload to `/api/organizations/<org>/cowork/attachments` and pass the results in `file_attachments`. Alternatively, stage into the sandbox with `/v1/code/sessions/<cse>/files/uploads`, then the filestore `createFile`, then `/v1/code/sessions/<cse>/files`, and pass `staged_files`. Small images can go inline as `images: [{base64, media_type}]` on session start.
+- Cowork: upload to `/api/organizations/<org>/cowork/attachments` and pass the results in `file_attachments` (`verified (live)`). Alternatively, stage into the sandbox with `/v1/code/sessions/<cse>/files/uploads`, then the filestore `createFile`, then `/v1/code/sessions/<cse>/files`, and pass `staged_files`. Small images can go inline as `images: [{base64, media_type}]` on session start.
 - Chat: `POST /api/<org>/upload` (multipart `file`) gives `file_uuid`, which goes in `files: [file_uuid]` on `completion`. Alternatively, the `prepare-upload` + `createFile` filestore path.
 
 ### 3.5 How completion is detected
@@ -414,14 +419,23 @@ start paths: `startRemoteCoworkSession`, which carries `message` inline, and the
 Design System binding is a separate `PUT … {client_metadata}`. Only the warm path lets the binding
 land before the first turn reads it, so it is used for every create.
 
+**Artifact note.** Tagging the session with its artifact is not enough: without more, Claude
+published the first prompt to a new page artifact. Like the web app (§2.3), every prompt now
+carries hidden `<system-reminder>` text before the prompt itself: for a new artifact the
+"just created a new, empty Design (System) artifact at <url>" note, for later turns a short
+"this conversation works on the artifact at <url>; update it in place; do not create or publish
+a new artifact unless asked" note, and, when a Design System is bound (remembered in the index
+as `designSystemId`), the web app's Design System note. With the note, turns published into the
+intended artifact.
+
 | Tool | Requests, in order | Confidence |
 |---|---|---|
-| `design_create` | `GET /edge-api/bootstrap/<org>/app_start` (model id; refused before anything exists if unavailable) → Design System titles via `types/<dsTypeSlug>/instances` (when `designSystem`) → `POST /api/frame/types/<designTypeSlug>/create?idempotency_key=<uuid>` `{title, target_type_version:null, entrypoint:"page_menu"}` → `POST /api/organizations/<org>/cowork/sessions` `{title:"__warming__", model, effort_level, started_as_artifact_type_id, timezone}` → `PUT /v1/code/sessions/<cse>` `{add_tags:["config:origin-artifact:<id>"]}` → `PUT … {title}` → `PUT … {client_metadata:{design_systems:{ids:[<dsId>], at}}}` (only with `designSystem`) → `POST /api/organizations/<org>/cowork/attachments` per file (multipart `file`) → `POST /v1/code/sessions/<cse>/events` `[user {content, file_attachments?}]` → bypass permission mode → wait/monitor. The index entry is `surface:"cowork"`. A failure before the prompt is posted deletes the artifact, the session and the index entry. | `found in bundle`, all write steps `unverified` live |
-| `design_iterate` | Cowork surface: `GET /v1/code/sessions/<cse>` (must be `idle`) → optional `PUT {client_metadata}` → `/events` `[set_model?, apply_flag_settings{effortLevel}?, user]`, with the control requests only when the session's `config` differs. Chat surface: `GET …/serving` (a `send_refusal` is returned as an error naming its remedy), then the same batch posted to the chat's `workspace_session_id`. | Cowork `found in bundle`; chat via `workspace_session_id` `unverified` |
+| `design_create` | `GET /edge-api/bootstrap/<org>/app_start` (model id; refused before anything exists if unavailable) → Design System titles via `types/<dsTypeSlug>/instances` (when `designSystem`) → `POST /api/frame/types/<designTypeSlug>/create?idempotency_key=<uuid>` `{title, target_type_version:null, entrypoint:"page_menu"}` → `POST /api/organizations/<org>/cowork/sessions` `{title:"__warming__", model, effort_level, started_as_artifact_type_id, timezone}` → `PUT /v1/code/sessions/<cse>` `{add_tags:["config:origin-artifact:<id>"]}` → `PUT … {title}` → `PUT … {client_metadata:{design_systems:{ids:[<dsId>], at}}}` (only with `designSystem`) → `POST /api/organizations/<org>/cowork/attachments` per file (multipart `file`) → `POST /v1/code/sessions/<cse>/events` `[user {content: [artifact note, prompt], file_attachments?}]` → bypass permission mode (refused, harmless) → wait/monitor with auto-approval. The index entry is `surface:"cowork"`. A failure before the prompt is posted deletes the artifact, the session and the index entry. | `verified (live)` |
+| `design_iterate` | Cowork surface: `GET /v1/code/sessions/<cse>` (must be `idle`) → optional `PUT {client_metadata}` → `/events` `[set_model?, apply_flag_settings{effortLevel}?, user]`, with the control requests only when the session's `config` differs. Chat surface (a chat in the index, or a Design whose listing has `last_edit.chat`): `GET …/serving` for the `workspace_session_id` (its `send_refusal` is ignored), then the same batch posted there. | `verified (live)`; a chat-surface prompt does not appear in the chat transcript |
 | `design_edit` | A `design_iterate` turn with literal replacements, then a manifest re-read. | as `design_iterate` |
 | `design_variants` | N independent `design_create` calls, at most 3 at once. | as `design_create` |
-| `design_system_sync` | New system: `create` on `<dsTypeSlug>` (`entrypoint:"design_system_picker"`), then a warm session as above. Existing system: its session from the index or listing (`resolve_session_id`), otherwise a new warm session tagged with the artifact. Then the zip goes to `cowork/attachments` and the sync prompt is a `user` event; the corrective turn is a second `user` event. Verification by manifest and `sha256` is unchanged. | `found in bundle`, `unverified` live |
-| `design_login` | Unchanged: needs a visible browser (sign-in, MFA, Cloudflare). | n/a |
+| `design_system_sync` | New system: `create` on `<dsTypeSlug>` (`entrypoint:"design_system_picker"`), then a warm session as above. Existing system: its session from the index or listing (`resolve_session_id`), otherwise a new warm session tagged with the artifact. Then the zip goes to `cowork/attachments` and the sync prompt is a `user` event; the corrective turn is a second `user` event. Verification by manifest and `sha256` is unchanged. | `verified (live)` (new system, update, unchanged skip) |
+| `design_login` | Local accounts: a visible browser for sign-in, MFA and Cloudflare. External accounts (`ws` given): records the browser's DevTools WebSocket and probes the sign-in once in a background tab; no window is opened. | n/a |
 
 Model and effort mapping: model names (`opus-5.5`, `claude-opus-5-5`, `Opus 5.5`, `opus`) resolve to
 an id in `claude_ai_available_models`, the exact version or the newest of the family. Efforts
@@ -435,12 +449,14 @@ as the HTTP client so requests carry the browser TLS fingerprint and cookies. Ca
 HTTP client with copied cookies worked only without a spoofed Chrome User-Agent and are not a
 supported mode.
 
-**Live tests to run after 13:00 KST** (each with throw-away names, deleted afterwards):
-1. `POST /api/frame/types/<designTypeSlug>/create` with an idempotency key: record the full response; repeat with the same key to see `existing`; `DELETE`.
-2. The warm path the code uses: `POST /api/organizations/<org>/cowork/sessions` `{title:"__warming__", model, effort_level:"low", started_as_artifact_type_id, timezone}`, then `PUT {add_tags:["config:origin-artifact:<id>"]}` (check that the response tags contain it), `PUT {title}`, then `/events` `[user "Reply OK"]`. Record the responses and check that the artifact's manifest `last_edit` names the session and that `design_check` reaches `done`. Equivalent end-to-end test: `design_create {withoutDesignSystem:true, prompt:"A plain card that says OK", effort:"low", wait:true}`.
-3. In that idle session, post `[set_model, apply_flag_settings{effortLevel:"low"}, user "Reply OK"]` and check that the session config and `external_metadata.model` change and a `result` event arrives.
-4. `PUT /v1/code/sessions/<cse> {client_metadata:{design_systems:{ids:[<dsArtifactId>],at:<ms>}}}`, then `GET` it back; check that a design turn reads the Design System.
-5. Upload a 1 KB PNG to `/api/organizations/<org>/cowork/attachments`, record the response, send it as `file_attachments`.
-6. Open a new Design from the UI once with a Design System picked and capture which send path the composer uses (`/completion`, `ConversationService/SendAndSettle` or `/v1/code/sessions/<cse>/events`) and the exact `design_systems` value; this settles every remaining chat-surface item.
-7. Post `control_request {subtype:"interrupt"}` during a running turn and check that `worker_status` returns to `idle`.
-8. Check a fresh manifest (`rw=1`) for `manageServer`. If present, call `tools/list` on `/api/artifacts/mcp` (read-only) to confirm the tool schemas.
+**Live test results (2026-12-15)**, all with throw-away names, deleted afterwards:
+1. `create` with an idempotency key: `200` (shape in §2.1); the repeat returned the same `slug` with `replayed: true`; `DELETE` → `204`, then the manifest → `404`.
+2. `design_create {withoutDesignSystem, wait}` on the warm path: without the artifact note the turn published a new page artifact (`no_output`); with the note it published into the Design (`done`).
+3. `design_iterate` with another model and effort: `apply_flag_settings` + `set_model` changed the session config; the turn ended `done`.
+4. `design_create {designSystem}`: `client_metadata.design_systems {ids, at}` read back; the turn read the Design System's files.
+5. Attachments: a PNG (`file_kind:"image"`) and the sync zip went through `cowork/attachments` → `file_attachments`.
+6. The web app's own Design chat: create `entrypoint:"template"`, `POST chat_conversations`, send by `PerformAction` with hidden notes (§2.2, §2.3).
+7. `interrupt`: the worker was idle within 2 s.
+8. `rw=1` manifest: no `manageServer`.
+9. `design_iterate` on a Design made in the web app's chat: the turn ran in the chat's Cowork session and updated the artifact; the prompt is not in the chat transcript.
+10. `design_system_sync`: new system created and verified; an update reused its session; an unchanged package was skipped.

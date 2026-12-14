@@ -12,7 +12,7 @@ claude.ai 웹 화면을 Chrome DevTools Protocol로 조작하므로, 모든 디�
 > 않을 수 있습니다. 내 계정으로만 쓰고, 요금제 사용량과 하루 아티팩트 게시 한도(계정당 200회)를
 > 지키고, 내 계정에 적용되는 약관에서 자동 사용이 허용되는지 직접 확인하세요.
 
-**현재 상태:** 읽기 도구(목록, 파일, 상태, 기록, 진행 확인, 사용량, 내려받기, 미리보기)는 실제 claude.ai에서 확인했고, 쓰기 도구는 [docs/unofficial-api.md](docs/unofficial-api.md)에 정리한 API를 호출하며 단위 테스트로 검증했습니다. 그 문서 4장에 적힌 실제 서비스 확인은 아직 남아 있습니다.
+**현재 상태:** 읽기 도구(목록, 파일, 상태, 기록, 진행 확인, 사용량, 내려받기, 미리보기)는 실제 claude.ai에서 확인했고, 쓰기 도구는 [docs/unofficial-api.md](docs/unofficial-api.md)에 정리한 API를 호출하며 단위 테스트로 검증했습니다. 2026-12-15에 실제 서비스에서도 확인했습니다(결과는 그 문서 4장).
 
 ## 동작 방식
 
@@ -43,6 +43,16 @@ claude-design-mcp login
 
 claude.ai가 열린 Chrome 창에서 로그인하면 창이 닫히고, 프로필은 `~/.cache/claude-design-mcp/chrome-profile`에
 남습니다. 두 번째 계정은 `claude-design-mcp login --account sub`(또는 새 소문자 이름)로 추가합니다.
+
+이미 실행 중인 브라우저의 계정도 DevTools WebSocket(예: CDP 중계기)으로 쓸 수 있습니다.
+
+```sh
+claude-design-mcp login --account work --ws 'ws://127.0.0.1:9333/devtools/browser/<id>?token={token}' --token-file ~/.relay-token
+```
+
+이 명령은 주소만 기록하고(`{token}`은 연결할 때마다 `--token-file`에서 읽으므로 토큰은 저장되지 않음)
+로그인 상태를 한 번 확인하며, 창을 열지 않습니다. 서버는 그 브라우저를 켜거나 끄지 않고 기존 탭도
+건드리지 않습니다. 직접 연 뒤쪽 페이지에서만 일하고, 쉬거나 끝날 때 그 페이지를 닫습니다.
 
 ## MCP 클라이언트에 연결
 
