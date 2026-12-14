@@ -1,0 +1,502 @@
+[
+  {
+    "name": "design_login",
+    "description": "Open Chrome for Design login; report account.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_list",
+    "description": "List artifacts. details/detailsFor add scoped file stats. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "details": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "includeDesignSystems": {
+          "type": "boolean"
+        },
+        "detailsFor": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_create",
+    "description": "Create/reuse artifact; fresh forces new. Require designSystem XOR withoutDesignSystem:true. attachments uploads local files with the first prompt. wait:false is async.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "wait": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string",
+          "description": "low|medium|high|extra|max; default extra; xhigh=extra."
+        },
+        "designSystem": {
+          "type": "string"
+        },
+        "withoutDesignSystem": {
+          "type": "boolean"
+        },
+        "withoutDesignSystemReason": {
+          "type": "string"
+        },
+        "fresh": {
+          "type": "boolean"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Local file paths (e.g. screenshots) uploaded with the initial prompt; artifacts backend, new artifacts only."
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "design_iterate",
+    "description": "Follow-up prompt; designSystem reselects if picker exists. wait:false submits async.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "wait": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string",
+          "description": "low|medium|high|extra|max; default extra; xhigh=extra."
+        },
+        "designSystem": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId",
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "design_pull",
+    "description": "Download artifact by id/name. No dir/zip records revision. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "zip": {
+          "type": "boolean"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_preview",
+    "description": "Headless artifact PNG; path accepts ?query/#hash; optional CSS-pixel clip. Caps: 20000h/10000w/40M pixels.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "clip": {
+          "type": "object",
+          "description": "CSS px; bounds <= 10000w/20000h, area <= 40M pixels.",
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "x": {
+              "type": "number",
+              "minimum": 0
+            },
+            "y": {
+              "type": "number",
+              "minimum": 0
+            },
+            "width": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 10000
+            },
+            "height": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 20000
+            }
+          }
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_get",
+    "description": "Read artifact file. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId",
+        "path"
+      ]
+    }
+  },
+  {
+    "name": "design_status",
+    "description": "Conversation summary/last role. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "design_history",
+    "description": "Prompt turns (incl. typed in claude.ai) with cost. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "design_check",
+    "description": "API status: generating|awaiting_input|done|no_output|interrupted|stalled. Tool permission prompts are auto-approved (autoApproved); questions stay awaiting_input. Never auto-resume.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "design_edit",
+    "description": "Verified literal file edits via Cowork/chat turn; consumes usage.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "edits": {
+          "type": "array"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId",
+        "path",
+        "edits"
+      ]
+    }
+  },
+  {
+    "name": "design_delete",
+    "description": "Delete artifact. Requires confirm:true and explicit user request. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "design_variants",
+    "description": "Async artifacts, max 3 concurrent; poll ids with design_check. Require designSystem XOR withoutDesignSystem:true. No preview.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "count": {
+          "type": "number"
+        },
+        "axis": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "designSystem": {
+          "type": "string"
+        },
+        "withoutDesignSystem": {
+          "type": "boolean"
+        },
+        "withoutDesignSystemReason": {
+          "type": "string"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "design_system_sync",
+    "description": "Package zip (package.json + styles.css or components/bundle.css) to Design System Cowork/chat; SHA-256 verification. Consumes turns unless precheck skips.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string",
+          "description": "Default opus-5.5."
+        },
+        "effort": {
+          "type": "string",
+          "description": "low|medium|high|extra|max; default extra; xhigh=extra."
+        },
+        "timeoutMs": {
+          "type": "number",
+          "description": "Sync timeout in milliseconds (default 900000)."
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "dir"
+      ]
+    }
+  },
+  {
+    "name": "design_system_list",
+    "description": "List account Design Systems. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_usage",
+    "description": "Today's Artifact publish count per account (limit 200/day, resets UTC midnight = 09:00 KST). No account = every account, recounting only running Chromes; account = count it (may launch). Cached 5 min; refresh:true recounts. Check before multi-draft work and split across accounts by remaining.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "refresh": {
+          "type": "boolean"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  }
+]

@@ -1,0 +1,74 @@
+# claude-design-mcp
+
+코딩 에이전트가 claude.ai의 **Claude Design**을 쓸 수 있게 해 주는 MCP 서버이자 명령줄 도구입니다(Rust).
+프롬프트로 디자인을 만들고, 이어서 고치고, 파일을 읽거나 내려받고, 미리보기 이미지를 만들고,
+디자인 시스템을 맞춰 둘 수 있습니다. API 키를 쓰지 않습니다. **내가 로그인한 Chrome 프로필**로
+claude.ai 웹 화면을 Chrome DevTools Protocol로 조작하므로, 모든 디자인은 내 계정의 Claude Design이 만듭니다.
+
+[English](README.md)
+
+> [!WARNING]
+> 비공식 도구입니다. claude.ai 웹 화면을 자동으로 조작하므로 claude.ai가 바뀌면 언제든 동작하지
+> 않을 수 있습니다. 내 계정으로만 쓰고, 요금제 사용량과 하루 아티팩트 게시 한도(계정당 200회)를
+> 지키고, 내 계정에 적용되는 약관에서 자동 사용이 허용되는지 직접 확인하세요.
+
+**현재 상태:** 읽기 도구(목록, 파일, 상태, 기록, 진행 확인, 사용량, 내려받기, 미리보기)는 실제 claude.ai에서 확인했고, 쓰기 도구는 [docs/unofficial-api.md](docs/unofficial-api.md)에 정리한 API를 호출하며 단위 테스트로 검증했습니다. 그 문서 4장에 적힌 실제 서비스 확인은 아직 남아 있습니다.
+
+## 동작 방식
+
+- 계정마다 Chrome 프로필과 DevTools 포트를 따로 씁니다(`main` 9377, `sub` 9378, 추가 계정 9379부터).
+  Chrome은 화면 없이 돌고, 같은 Chrome의 일반 사용자 에이전트를 씁니다. 20분 동안 쓰지 않으면
+  스스로 닫히고 다음 호출 때 다시 켜집니다.
+- 읽기(목록, 파일, 상태, 기록, 진행 확인, 내려받기)는 뒤에서 열린 claude.ai 페이지 안의 `fetch`로
+  하므로 로그인 쿠키가 그대로 쓰이고, 보이는 탭을 건드리지 않습니다.
+- 쓰기(생성, 이어 고치기, 파일 수정, 변형안, 디자인 시스템 동기화)도 같은 뒤쪽 페이지에서 claude.ai
+  API를 부르며, 화면을 누르지 않습니다. 아티팩트를 만들고, 요청한 모델·노력 수준으로 Cowork 세션을
+  열고, 디자인 시스템을 묶고, 첨부를 올리고, 세션에 프롬프트를 보낸 뒤 작업이 끝날 때까지 따라갑니다.
+  작업 중 도구 권한 확인은 웹의 허용 버튼과 같은 방식으로 자동 승인하고
+  (`CLAUDE_DESIGN_AUTO_APPROVE=0`이면 끔), Claude가 묻는 질문은 사람에게 남깁니다.
+
+## 설치
+
+Google Chrome(또는 `CLAUDE_DESIGN_CHROME`으로 지정한 Chromium 계열 브라우저)과 Rust 1.88 이상이 필요합니다.
+
+```sh
+cargo install --git https://github.com/llaaccop2/claude-design-mcp
+```
+
+## 처음 한 번 로그인
+
+```sh
+claude-design-mcp login
+```
+
+claude.ai가 열린 Chrome 창에서 로그인하면 창이 닫히고, 프로필은 `~/.cache/claude-design-mcp/chrome-profile`에
+남습니다. 두 번째 계정은 `claude-design-mcp login --account sub`(또는 새 소문자 이름)로 추가합니다.
+
+## MCP 클라이언트에 연결
+
+인자 없이 실행하면 stdio MCP 서버로 동작합니다.
+
+```json
+{
+  "mcpServers": {
+    "claude-design": {
+      "command": "claude-design-mcp",
+      "env": { "CLAUDE_DESIGN_CHROME": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" }
+    }
+  }
+}
+```
+
+디자인 생성은 수십 분 걸릴 수 있으니 클라이언트의 도구 제한 시간을 끄거나 넉넉히 늘리세요.
+
+## 도구
+
+도구 16개와 명령줄 사용법, 설정 변수는 [영문 README](README.md#tools)에 정리되어 있습니다. 기본 모델은
+Opus 5.5, 노력 수준은 엑스트라이며 호출마다 `model`, `effort`(`low`, `medium`, `high`, `extra`, `max`)로 바꿀 수 있습니다.
+
+예전 Node.js판 `claude.design-mcp`와 같은 상태 폴더, 계정 목록, 아티팩트 색인, 기록 형식을 쓰므로
+기존 설정과 로그인된 프로필을 그대로 이어받습니다.
+
+## 라이선스
+
+MIT
