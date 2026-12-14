@@ -1,5 +1,5 @@
 //! `<state dir>/artifacts-index.json`: what this server knows about each artifact it touched
-//! (session ids, chat ids, surface, submit bookkeeping, account). Shared with the Node server.
+//! (session ids, chat ids, surface, submit bookkeeping, grounding Design System, account). Shared with the Node server.
 
 use std::path::PathBuf;
 
@@ -12,8 +12,8 @@ fn index_path() -> PathBuf {
     state_dir().join("artifacts-index.json")
 }
 
-const STRING_FIELDS: [&str; 9] =
-    ["name", "sessionId", "workspaceSessionId", "chatId", "surface", "lastSubmitSignature", "submittedAt", "pendingCreateAt", "account"];
+const STRING_FIELDS: [&str; 10] =
+    ["name", "sessionId", "workspaceSessionId", "chatId", "surface", "lastSubmitSignature", "submittedAt", "pendingCreateAt", "account", "designSystemId"];
 
 fn valid_entry(value: &Value) -> bool {
     let Some(entry) = value.as_object() else { return false };

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::accounts::AccountConfig;
+use crate::accounts::LocalChrome;
 use crate::cdp::{Browser, local_json};
 use crate::util::env_ms;
 
@@ -175,7 +175,7 @@ fn mode_args(mode: Mode, bin: &Path) -> Result<Vec<String>> {
 }
 
 /// Start Chrome for an account and wait until its DevTools endpoint answers.
-pub async fn launch(config: &AccountConfig, visible: bool) -> Result<()> {
+pub async fn launch(config: &LocalChrome, visible: bool) -> Result<()> {
     let bin = chrome_bin()?;
     std::fs::create_dir_all(&config.profile).with_context(|| format!("create profile {}", config.profile.display()))?;
     let mode = if visible {
@@ -242,7 +242,7 @@ fn profile_locked(profile: &Path) -> bool {
 
 /// Close Chrome and wait until both the port and the profile lock are released, so a relaunch on
 /// the same profile cannot hand off to the exiting instance.
-pub async fn close(browser: &Browser, config: &AccountConfig) -> Result<()> {
+pub async fn close(browser: &Browser, config: &LocalChrome) -> Result<()> {
     browser.close_browser().await?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {

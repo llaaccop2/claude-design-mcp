@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 
 use super::Ctx;
-use crate::accounts::{account_config, list_accounts};
+use crate::accounts::{AccountConfig, account_config, list_accounts};
 use crate::api::{Scoped, ccr_request, encode, frame_request};
 use crate::artifacts::resolve_type_slugs;
 use crate::chrome;
@@ -224,10 +224,12 @@ fn is_fresh(known: Option<&Value>, window: &UtcDay, now: i64) -> bool {
     })
 }
 
+/// Whether the account's own Chrome is running. An external browser counts as not running, so a
+/// sweep over every account never opens a tab in it; name the account to count it.
 async fn chrome_up(account: &str) -> bool {
     match account_config(account) {
-        Ok(config) => chrome::is_up(config.port).await,
-        Err(_) => false,
+        Ok(AccountConfig::Local(config)) => chrome::is_up(config.port).await,
+        _ => false,
     }
 }
 

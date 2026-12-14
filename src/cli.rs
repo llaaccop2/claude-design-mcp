@@ -10,7 +10,8 @@ use crate::tools::{TOOLS, call_tool};
 
 pub const USAGE: &str = "usage: claude-design-mcp [<command> ...]
   (no command)                      run the MCP server on stdio
-  login [--account NAME]            open Chrome to sign in to claude.ai
+  login [--account NAME] [--ws URL [--token-file F]]
+                                    open Chrome to sign in, or record a browser you run (ws)
   list [--details] [--limit N] [--design-systems]
   list-systems                      list Design Systems
   create <prompt> [name] [--no-wait] [--model M] [--effort E] [--design-system NAME | --without-design-system] [--attach FILE]...
@@ -135,7 +136,8 @@ pub async fn run(argv: Vec<String>) -> Result<i32> {
             return Ok(0);
         }
         "login" => {
-            let (_, flags) = parse_flags(rest, &HashMap::from([("--account", option("account"))]))?;
+            let (_, flags) =
+                parse_flags(rest, &HashMap::from([("--account", option("account")), ("--ws", option("ws")), ("--token-file", option("tokenFile"))]))?;
             ("design_login", Value::Object(flags))
         }
         "list" => {

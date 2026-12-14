@@ -11,6 +11,14 @@
         "account": {
           "type": "string",
           "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        },
+        "ws": {
+          "type": "string",
+          "description": "Record the account as a browser you already run and sign in to (DevTools WebSocket URL; may contain {token}, read from tokenFile). No window opens; only background tabs of this server are used."
+        },
+        "tokenFile": {
+          "type": "string",
+          "description": "File holding the token for {token} in ws."
         }
       },
       "required": []

@@ -140,7 +140,13 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("Chrome on {port} reported no webSocketDebuggerUrl"))?
             .to_string();
-        let (socket, _) = tokio_tungstenite::connect_async(&ws_url).await.with_context(|| format!("connect {ws_url}"))?;
+        Self::connect_ws(&ws_url).await
+    }
+
+    /// Attach to a browser by its DevTools WebSocket URL (an external browser or a CDP relay that
+    /// serves no `/json/version`). Errors never echo the URL's query string (relay tokens).
+    pub async fn connect_ws(ws_url: &str) -> Result<Arc<Self>> {
+        let (socket, _) = tokio_tungstenite::connect_async(ws_url).await.with_context(|| format!("connect {}", crate::accounts::redact_ws(ws_url)))?;
         let (mut sink, mut stream) = socket.split();
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         let pending: Arc<Mutex<Pending>> = Arc::default();
@@ -280,6 +286,13 @@ impl Browser {
         Ok(page)
     }
 
+    /// `Target.closeTarget` by id, attached or not.
+    pub async fn close_target(&self, target_id: &str) -> Result<()> {
+        let result = self.send("Target.closeTarget", json!({ "targetId": target_id }), None).await;
+        self.forget_session(target_id).await;
+        result.map(drop)
+    }
+
     pub(crate) async fn forget_session(&self, target_id: &str) {
         self.sessions.lock().await.remove(target_id);
     }
@@ -411,9 +424,7 @@ impl Page {
     }
 
     pub async fn close(&self) -> Result<()> {
-        let result = self.browser.send("Target.closeTarget", json!({ "targetId": self.target_id }), None).await;
-        self.browser.forget_session(&self.target_id).await;
-        result.map(drop)
+        self.browser.close_target(&self.target_id).await
     }
 }
 

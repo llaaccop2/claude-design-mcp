@@ -12,7 +12,7 @@ use super::conversation::{
 use super::{Manifest, artifact_signature, get_manifest, index, resolve_session_id};
 use crate::api::{HttpError, NotLoggedIn, Scoped, ccr_request};
 use crate::session::{ensure_session, with_rpc_page};
-use crate::util::{log_event, now_iso, now_ms};
+use crate::util::{log_event, now_iso, now_ms, parse_time_ms};
 
 /// Check the artifact's latest turn; a timed-out read is retried once after two seconds.
 pub async fn check(project_id: &str, account: &str) -> Result<Value> {
@@ -86,6 +86,15 @@ fn finish(mut out: Value, turn: Value, state: Option<&Value>, manifest: &Manifes
     out
 }
 
+/// A session that sat idle keeps its old `last_event_at` until the worker reports again, so the
+/// prompt just submitted counts as activity: a resumed turn is not called stalled at once.
+fn count_submit_as_activity(state: &mut Value, submitted_at: Option<&str>) {
+    let Some(submitted) = submitted_at.and_then(|at| parse_time_ms(&json!(at))) else { return };
+    if state.get("last_event_at").and_then(parse_time_ms).is_none_or(|last| last < submitted) {
+        state["last_event_at"] = json!(submitted_at);
+    }
+}
+
 async fn check_once(project_id: &str, account: &str) -> Result<Value> {
     let session = ensure_session(account, false, false).await?;
     with_rpc_page(&session, |scoped| async move {
@@ -120,15 +129,32 @@ async fn check_once(project_id: &str, account: &str) -> Result<Value> {
         };
         let state_path = ccr_session_path(&session_id);
         let (raw, manifest) = tokio::try_join!(ccr_request(&scoped, &state_path, "GET", None), get_manifest(&scoped, project_id))?;
-        let state = auto_approve(&scoped, project_id, &session_id, raw).await;
+        let mut state = auto_approve(&scoped, project_id, &session_id, raw).await;
+        count_submit_as_activity(&mut state, indexed_str("submittedAt").as_deref());
         let idle = state.get("worker_status").and_then(Value::as_str) == Some("idle")
             && state.get("status_bucket").and_then(Value::as_str).is_some_and(|bucket| FINISHED_BUCKETS.contains(&bucket));
         let pending = state.get("requires_action_details_list").and_then(Value::as_array).is_some_and(|list| !list.is_empty());
         let events = if pending || !idle { Vec::new() } else { read_turn_events(&scoped, &session_id).await? };
         let signature = artifact_signature(&manifest.files);
-        let submit_signature = index::entry_str(project_id, "lastSubmitSignature");
         let turn = classify_artifact_turn(&state, &events, &signature, submit_signature.as_deref(), now_ms(), stall_ms())?;
         Ok(finish(json!({ "projectId": project_id, "sessionId": session_id, "backend": "artifacts" }), turn, Some(&state), &manifest))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_submit_counts_as_activity_of_a_long_idle_session() {
+        let mut state = json!({ "last_event_at": "2026-12-14T16:00:00Z" });
+        count_submit_as_activity(&mut state, Some("2026-12-14T17:41:30Z"));
+        assert_eq!(state["last_event_at"], "2026-12-14T17:41:30Z");
+        count_submit_as_activity(&mut state, Some("2026-12-14T17:00:00Z"));
+        assert_eq!(state["last_event_at"], "2026-12-14T17:41:30Z", "an older submit changes nothing");
+        let mut unknown = json!({});
+        count_submit_as_activity(&mut unknown, None);
+        assert_eq!(unknown, json!({}));
+    }
 }

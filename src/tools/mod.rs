@@ -10,7 +10,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::accounts::{register_account, resolve_account};
+use crate::accounts::{register_account, register_external_account, resolve_account};
 use crate::artifacts::index;
 use crate::history::{self, ToolCallRecord};
 use crate::session::idle;
@@ -42,7 +42,14 @@ impl Ctx {
 pub fn resolve_account_for(tool: &str, args: &Value) -> Result<String> {
     if let Some(account) = args.get("account").filter(|value| !value.is_null()) {
         let Some(account) = account.as_str() else { bail!("Unknown account: {account}") };
-        return if tool == "design_login" { register_account(account) } else { resolve_account(Some(account)) };
+        if tool != "design_login" {
+            return resolve_account(Some(account));
+        }
+        // `ws` (with an optional `tokenFile`) records an external browser instead of an own profile.
+        return match args.get("ws").and_then(Value::as_str) {
+            Some(ws) => register_external_account(account, ws, args.get("tokenFile").and_then(Value::as_str)),
+            None => register_account(account),
+        };
     }
     if let Some(project_id) = args.get("projectId").and_then(Value::as_str)
         && let Some(account) = index::entry_str(project_id, "account")

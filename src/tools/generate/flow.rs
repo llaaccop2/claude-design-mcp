@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::design_system::{Choice, match_design_system};
 use super::model::{ModelRequest, effort_api, select_model_id};
-use super::requests::{self, DESIGN_ENTRYPOINT, Prompt, Request, SessionStart};
+use super::requests::{self, ArtifactNote, DESIGN_ENTRYPOINT, Prompt, Request, SessionStart};
 use crate::api::HttpError;
 use crate::artifacts::conversation::{EMPTY_SIGNATURE, chat_idle, chat_prompt_count};
 use crate::artifacts::{DesignLocation, Manifest, TypeSlugs, artifact_signature, artifact_url};
@@ -206,6 +206,15 @@ pub(crate) fn session_changes<'a>(state: &Value, settings: &'a Settings) -> (Opt
     (model, effort)
 }
 
+/// The hidden notes sent before a Design prompt: its artifact and, when grounded, its Design System.
+fn prompt_context(project_id: &str, note: ArtifactNote, system_id: Option<&str>) -> String {
+    let artifact = requests::artifact_context(project_id, "Design", note);
+    match system_id {
+        Some(id) => format!("{artifact}\n{}", requests::design_system_context(id)),
+        None => artifact,
+    }
+}
+
 /// Post one prompt (with its session changes) as an `/events` batch.
 pub(crate) async fn send_prompt<O: Ops>(ops: &O, prompt: &Prompt<'_>) -> Result<()> {
     ops.call(requests::post_events(prompt.session_id, requests::prompt_events(prompt, new_id))).await.map(drop)
@@ -366,7 +375,8 @@ async fn create_steps<E: Env>(env: &E, ops: &E::Ops, args: &CreateArgs, created:
     let location = created.insert(DesignLocation { surface: "cowork", session_id: None, chat_id: None, project_id: project_id.clone() });
     env.update_entry(&project_id, json!({ "pendingCreateAt": iso(env.now()) }))?;
     let session_id = open_session(ops, location, &slugs.design, &args.name, &settings).await?;
-    env.update_entry(&project_id, json!({ "name": args.name, "sessionId": session_id, "surface": "cowork", "chatId": null }))?;
+    let system_id = system.as_ref().map(|(id, _)| id.as_str());
+    env.update_entry(&project_id, json!({ "name": args.name, "sessionId": session_id, "surface": "cowork", "chatId": null, "designSystemId": system_id }))?;
     // The Design System is bound before the first prompt so the opening turn already reads it.
     if let Some((id, _)) = &system {
         ops.call(requests::bind_design_systems(&session_id, std::slice::from_ref(id), env.now())).await?;
@@ -374,7 +384,9 @@ async fn create_steps<E: Env>(env: &E, ops: &E::Ops, args: &CreateArgs, created:
     let attachments = upload_attachments(ops, &args.attachments).await?;
     let baseline = baseline_of(ops, &project_id).await?;
     let text = with_publish_guidance(&args.prompt);
-    send_prompt(ops, &Prompt { session_id: &session_id, text: &text, attachments: &attachments, set_model: None, set_effort: None }).await?;
+    let context = prompt_context(&project_id, ArtifactNote::New, system_id);
+    let prompt = Prompt { session_id: &session_id, text: &text, context: Some(&context), attachments: &attachments, set_model: None, set_effort: None };
+    send_prompt(ops, &prompt).await?;
     *sent = true;
     env.update_entry(&project_id, json!({ "pendingCreateAt": null }))?;
     ops.confirm_submitted(&session_id, 0).await?;
@@ -418,6 +430,7 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
     let entry = env.entry(project_id);
     let entry_str = |field: &str| entry.as_ref().and_then(|entry| entry.get(field)).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string);
     let cached_workspace = entry_str("workspaceSessionId");
+    let remembered_system = entry_str("designSystemId");
     let chat_id = match entry_str("surface").as_deref() {
         Some("chat") => entry_str("chatId"),
         _ => None,
@@ -426,10 +439,10 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
     let target = env
         .on_rpc(|ops| async move {
             if let Some(chat_id) = chat_id {
+                // `serving.send_refusal` is not consulted: it describes the legacy REST send and is
+                // set even on chats the web app sends to (measured 2026-12-15); the prompt goes to
+                // the chat's Cowork session instead.
                 let serving = ops.call(requests::chat_serving(&ops.org(), chat_id)).await?;
-                if let Some(refusal) = requests::send_refusal(&serving) {
-                    bail!("{refusal}");
-                }
                 let served = serving.get("workspace_session_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string);
                 let session_id = match served.or_else(|| cached_workspace.clone()) {
                     Some(session_id) => session_id,
@@ -455,16 +468,19 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
         let session_id = target.session_id.as_str();
         let settings = resolve_settings(ops, &args.request, &args.effort).await?;
         let mut echo = Map::new();
+        let mut system_id = remembered_system.clone();
         if let Some(requested) = &args.design_system {
             let (id, name) = resolve_design_system(ops, requested).await?;
-            ops.call(requests::bind_design_systems(session_id, &[id], env.now())).await?;
+            ops.call(requests::bind_design_systems(session_id, std::slice::from_ref(&id), env.now())).await?;
             echo.insert("designSystem".into(), json!(name));
+            system_id = Some(id);
         }
         let baseline = artifact_signature(&ops.get_manifest(project_id).await?.files);
         let before = ops.real_prompt_count(session_id).await?;
         let (set_model, set_effort) = session_changes(&target.state, &settings);
         let text = with_publish_guidance(&args.prompt);
-        send_prompt(ops, &Prompt { session_id, text: &text, attachments: &[], set_model, set_effort }).await?;
+        let context = prompt_context(project_id, ArtifactNote::Existing, system_id.as_deref());
+        send_prompt(ops, &Prompt { session_id, text: &text, context: Some(&context), attachments: &[], set_model, set_effort }).await?;
         ops.confirm_submitted(session_id, before).await?;
         bypass_permissions(env, ops, project_id, Some(session_id)).await;
         let (location, patch, workspace, count) = match (chat_id, target.chat_humans) {
@@ -480,6 +496,10 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
                 (location, patch, None, before + 1)
             }
         };
+        let mut patch = patch;
+        if let Some(id) = &system_id {
+            patch.insert("designSystemId".into(), json!(id));
+        }
         env.update_entry(project_id, submit_patch(patch, workspace, &baseline, env.now(), count))?;
         let turn = Turn { location, model: settings.model, effort: settings.effort, echo, baseline, wait: args.wait, timeout_ms: args.timeout_ms };
         finish_turn(ops, turn).await
@@ -814,7 +834,11 @@ pub(crate) mod tests {
         assert_eq!(events.as_array().unwrap().len(), 1, "a new session already runs the requested model and effort");
         let user = &events[0]["payload"];
         assert_eq!((user["type"].as_str(), user["session_id"].as_str()), (Some("user"), Some("cse_test")));
-        assert!(user["message"]["content"].as_str().unwrap().starts_with("card\n\n[게시 지침]"));
+        let content = user["message"]["content"].as_array().unwrap();
+        assert!(content[0]["text"].as_str().unwrap().contains("new, empty Design artifact at https://claude.ai/code/artifact/id."));
+        assert!(content[0]["text"].as_str().unwrap().contains("built with their design system at https://claude.ai/code/artifact/ds-brand"));
+        assert!(content[1]["text"].as_str().unwrap().starts_with("card\n\n[게시 지침]"));
+        assert_eq!(fake.patches.lock().unwrap()[1].1["designSystemId"], "ds-brand");
     }
 
     #[tokio::test]
@@ -824,7 +848,11 @@ pub(crate) mod tests {
         assert!(!fake.calls().contains(&"bind".to_string()));
         assert_eq!(result["withoutDesignSystem"], true);
         let patches = fake.patches.lock().unwrap();
-        assert_eq!(patches[1].1, json!({ "name": "card", "sessionId": "cse_test", "surface": "cowork", "chatId": null }));
+        assert_eq!(patches[1].1, json!({ "name": "card", "sessionId": "cse_test", "surface": "cowork", "chatId": null, "designSystemId": null }));
+        drop(patches);
+        let note = fake.bodies("events")[0]["events"][0]["payload"]["message"]["content"][0]["text"].clone();
+        assert!(!note.as_str().unwrap().contains("design system at"));
+        let patches = fake.patches.lock().unwrap();
         let pending: Vec<&Value> = patches.iter().filter_map(|(_, patch)| patch.get("pendingCreateAt")).collect();
         assert_eq!(pending, [&json!("1970-01-01T00:00:00.000Z"), &Value::Null]);
         assert_eq!(patches.last().unwrap().1["lastSubmitSignature"], json!(*EMPTY_SIGNATURE));
@@ -970,6 +998,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn iterate_repeats_the_remembered_design_system_note() {
+        let entry = json!({ "designSystemId": "ds-brand" }).as_object().unwrap().clone();
+        let fake = Fake { entry: Some(entry), ..Fake::default() };
+        iterate(&&fake, iterate_args()).await.unwrap();
+        let content = fake.bodies("events")[0]["events"][0]["payload"]["message"]["content"].clone();
+        let note = content[0]["text"].as_str().unwrap();
+        assert!(note.contains("works on the Design artifact at") && note.contains("design system at https://claude.ai/code/artifact/ds-brand"));
+        assert!(!fake.calls().contains(&"bind".to_string()), "a remembered system is not bound again");
+        assert_eq!(fake.last_entry()["designSystemId"], "ds-brand");
+    }
+
+    #[tokio::test]
     async fn cowork_iterate_posts_only_the_prompt_when_settings_match() {
         let fake = Fake::default();
         let session = format!("cse_{}", ID.replace('-', ""));
@@ -1003,18 +1043,14 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn chat_iterate_reports_a_send_refusal_with_its_remedy() {
+    async fn chat_iterate_sends_despite_a_rest_send_refusal() {
         let fake = Fake {
             entry: Some(chat_entry(Some("cse_cached"))),
-            serving: json!({ "send_refusal": { "remedy": "reopen", "message": "Reopen it in the new environment." } }),
+            serving: json!({ "workspace_session_id": "cse_served", "send_refusal": { "remedy": "reopen", "message": "Reopen it in the new environment." } }),
             ..Fake::default()
         };
-        let error = iterate(&&fake, iterate_args()).await.unwrap_err().to_string();
-        assert_eq!(
-            error,
-            "this chat cannot take new prompts: Reopen it in the new environment. (remedy: reopen; open the chat in claude.ai, or start a new design with design_create)"
-        );
-        assert_eq!(fake.calls(), ["serving"]);
+        iterate(&&fake, iterate_args()).await.unwrap();
+        assert!(fake.calls().contains(&"events".to_string()));
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use super::ds_package::{Archive, Package, PromptInput, Verified, build_sync_prom
 use super::flow::{Env, Ops, Settings, clean_up_blank, create_artifact, open_session, resolve_settings, send_prompt, session_changes, upload_attachments};
 use super::js;
 use super::model::ModelRequest;
-use super::requests::{self, DESIGN_SYSTEM_ENTRYPOINT, Prompt};
+use super::requests::{self, ArtifactNote, DESIGN_SYSTEM_ENTRYPOINT, Prompt};
 use crate::api::frame_file_url;
 use crate::artifacts::conversation::EMPTY_SIGNATURE;
 use crate::artifacts::{DesignLocation, Manifest, artifact_signature, artifact_url};
@@ -201,7 +201,9 @@ async fn run_turns<E: Env>(
         progress(if attempt == 0 { "Submitting design-system sync turn" } else { "Submitting one corrective sync turn" });
         // The package travels with the first prompt; the corrective turn refers to the same upload.
         let files: &[Value] = if attempt == 0 { &attachments } else { &[] };
-        send_prompt(ops, &Prompt { session_id: &session_id, text: &prompt, attachments: files, set_model, set_effort }).await?;
+        let note = if target_id.is_none() && attempt == 0 { ArtifactNote::New } else { ArtifactNote::Existing };
+        let context = requests::artifact_context(&project_id, "Design System", note);
+        send_prompt(ops, &Prompt { session_id: &session_id, text: &prompt, context: Some(&context), attachments: files, set_model, set_effort }).await?;
         (set_model, set_effort) = (None, None);
         *sent = true;
         ops.confirm_submitted(&session_id, before).await?;
@@ -331,7 +333,8 @@ mod tests {
         assert_eq!(first.as_array().unwrap().len(), 1, "a new session needs no model or effort switch");
         assert_eq!(first[0]["payload"]["file_attachments"], json!([{ "file_name": "design-system-package.zip" }]));
         let correction = &batches[1]["events"][0]["payload"];
-        assert!(correction["message"]["content"].as_str().unwrap().starts_with("Correct the previous sync."));
+        assert!(correction["message"]["content"][1]["text"].as_str().unwrap().starts_with("Correct the previous sync."));
+        assert!(first[0]["payload"]["message"]["content"][0]["text"].as_str().unwrap().contains("new, empty Design System artifact"));
         assert!(correction.get("file_attachments").is_none());
         assert_eq!(result["ok"], false);
         assert_eq!(result["created"], true);

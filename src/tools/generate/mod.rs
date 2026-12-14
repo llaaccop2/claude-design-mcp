@@ -21,6 +21,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use super::Ctx;
+use crate::accounts::{AccountConfig, account_config};
 use crate::api::{frame_file_url, login_help};
 use crate::artifacts::{get_manifest, resolve_file_path};
 use crate::session::{ensure_session, with_rpc_page};
@@ -38,8 +39,18 @@ const BOOTSTRAP_EMAIL: &str = r#"(async () => {
 })()"#;
 
 /// `design_login`: open a visible Chrome for the account and retry for three minutes until the
-/// profile is signed in; reports the signed-in email and organisation.
+/// profile is signed in; reports the signed-in email and organisation. An external browser
+/// (`ws`) is only probed once in a background page of its own: no window opens, and a signed-out
+/// browser is reported for the user to sign in there.
 pub async fn design_login(_args: Value, ctx: Ctx) -> Result<Value> {
+    if let AccountConfig::External(external) = account_config(&ctx.account)? {
+        let session = ensure_session(&ctx.account, false, false).await?;
+        let email = with_rpc_page(&session, |scoped| async move { scoped.page.evaluate(BOOTSTRAP_EMAIL).await }).await?;
+        return Ok(json!({
+            "loggedIn": true, "email": email, "org": session.org, "account": ctx.account, "backend": "artifacts",
+            "external": true, "browser": external.display(),
+        }));
+    }
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut last = None;
     while Instant::now() < deadline {

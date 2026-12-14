@@ -9,9 +9,9 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::accounts::{AccountConfig, account_config};
+use crate::accounts::{AccountConfig, ExternalBrowser, LocalChrome, account_config};
 use crate::api::{NotLoggedIn, Scoped, frame_request_on, login_help};
-use crate::cdp::{Browser, Page, is_detached_error};
+use crate::cdp::{Browser, Page, TargetInfo, is_detached_error};
 use crate::chrome::{self, HOME_URL, Mode};
 use crate::util::{env_ms, log_event};
 
@@ -20,6 +20,28 @@ pub struct Session {
     pub browser: Arc<Browser>,
     pub org: String,
     rpc_page: Mutex<Option<Page>>,
+    /// `Some` for an external browser: the only pages (target ids) this server may use, the ones it
+    /// opened. The user's own tabs are never attached to, evaluated in, navigated or closed.
+    owned: Option<std::sync::Mutex<HashSet<String>>>,
+}
+
+impl Session {
+    fn owns(&self, target_id: &str) -> bool {
+        self.owned.as_ref().is_none_or(|owned| owned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(target_id))
+    }
+
+    fn owned_ids(&self) -> Option<HashSet<String>> {
+        self.owned.as_ref().map(|owned| owned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    /// Open a background page at the Design home and remember it as this server's own.
+    async fn open_page(&self) -> Result<Page> {
+        let page = self.browser.new_page(HOME_URL).await?;
+        if let Some(owned) = &self.owned {
+            owned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(page.target_id().to_string());
+        }
+        Ok(page)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,14 +108,15 @@ async fn page_from_browser(browser: &Arc<Browser>) -> Result<Page> {
     browser.new_page(HOME_URL).await
 }
 
-async fn attach(config: &AccountConfig) -> Result<(Arc<Browser>, Page)> {
+async fn attach(config: &LocalChrome) -> Result<(Arc<Browser>, Page)> {
     let browser = Browser::connect(config.port).await?;
     let page = page_from_browser(&browser).await?;
     Ok((browser, page))
 }
 
-async fn remember(account: &str, browser: Arc<Browser>, page: Page, org: String) -> Arc<Session> {
-    let session = Arc::new(Session { account: account.to_string(), browser, org, rpc_page: Mutex::new(Some(page)) });
+async fn remember(account: &str, browser: Arc<Browser>, page: Page, org: String, external: bool) -> Arc<Session> {
+    let owned = external.then(|| std::sync::Mutex::new(HashSet::from([page.target_id().to_string()])));
+    let session = Arc::new(Session { account: account.to_string(), browser, org, rpc_page: Mutex::new(Some(page)), owned });
     SESSIONS.lock().await.insert(account.to_string(), session.clone());
     session
 }
@@ -111,20 +134,46 @@ pub async fn ensure_session(account: &str, visible: bool, force: bool) -> Result
     {
         return Ok(session);
     }
-    SESSIONS.lock().await.remove(account);
+    let replaced = SESSIONS.lock().await.remove(account);
     let config = account_config(account)?;
-    match start_session(account, &config, visible).await {
+    let started = match &config {
+        AccountConfig::Local(local) => start_session(account, local, visible).await,
+        AccountConfig::External(external) => start_external_session(account, external).await,
+    };
+    // A replaced external session's pages stay ours: they are still closed when idle or on exit.
+    if let (Ok(session), Some(earlier)) = (&started, replaced.and_then(|replaced| replaced.owned_ids()))
+        && let Some(owned) = &session.owned
+    {
+        owned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(earlier);
+    }
+    match started {
         Ok(session) => Ok(session),
         Err(error) if error.is::<NotLoggedIn>() => Err(error),
         Err(error) => Err(SessionStartError(format!(
-            "Chrome/CDP session could not start (port {}): {error:#}. Check CLAUDE_DESIGN_CHROME or a conflicting Chrome on this port.",
-            config.port
+            "Chrome/CDP session could not start ({}): {error:#}. Check CLAUDE_DESIGN_CHROME, a conflicting Chrome on this port, or that the external browser is reachable.",
+            config.describe()
         ))
         .into()),
     }
 }
 
-async fn start_session(account: &str, config: &AccountConfig, visible: bool) -> Result<Arc<Session>> {
+/// An external browser: connect, open one background page of our own and check its sign-in there.
+/// Nothing is launched; a signed-out browser is reported, never opened for login (the user signs
+/// in in their own browser). The probe page is closed when the probe fails.
+async fn start_external_session(account: &str, external: &ExternalBrowser) -> Result<Arc<Session>> {
+    let browser = Browser::connect_ws(&external.endpoint()?).await?;
+    let page = browser.new_page(HOME_URL).await?;
+    let ready_timeout = Duration::from_millis(env_ms("CLAUDE_DESIGN_READY_TIMEOUT_MS", 45_000));
+    match wait_for_ready(&page, ready_timeout).await {
+        Ok(org) => Ok(remember(account, browser, page, org, true).await),
+        Err(error) => {
+            close_page(&page, "external-probe-failed", None).await;
+            Err(error)
+        }
+    }
+}
+
+async fn start_session(account: &str, config: &LocalChrome, visible: bool) -> Result<Arc<Session>> {
     let ready_timeout = Duration::from_millis(env_ms("CLAUDE_DESIGN_READY_TIMEOUT_MS", 45_000));
     let mut attached = None;
     if chrome::is_up(config.port).await {
@@ -132,7 +181,7 @@ async fn start_session(account: &str, config: &AccountConfig, visible: bool) -> 
         // Login needs a window only when the running headless profile is not signed in.
         if visible && chrome::headless_enabled() && chrome::read_mode(&config.profile) == Some(Mode::Headless) {
             if let Ok(org) = wait_for_ready(&page, LOGIN_PROBE).await {
-                return Ok(remember(account, browser, page, org).await);
+                return Ok(remember(account, browser, page, org, false).await);
             }
             chrome::close(&browser, config).await?;
         } else {
@@ -152,9 +201,9 @@ async fn start_session(account: &str, config: &AccountConfig, visible: bool) -> 
         chrome::launch(config, false).await?;
         let (browser, page) = attach(config).await?;
         let org = wait_for_ready(&page, ready_timeout).await?;
-        return Ok(remember(account, browser, page, org).await);
+        return Ok(remember(account, browser, page, org, false).await);
     }
-    Ok(remember(account, browser, page, org).await)
+    Ok(remember(account, browser, page, org, false).await)
 }
 
 fn rpc_rank(url: &str) -> u8 {
@@ -168,27 +217,33 @@ fn rpc_rank(url: &str) -> u8 {
     }
 }
 
-async fn pick_rpc_page(session: &Session, excluded: &HashSet<String>) -> Result<Page> {
-    let held = HELD.lock().await.keys().cloned().collect::<HashSet<_>>();
-    let mut candidates: Vec<(u8, String)> = session
-        .browser
-        .pages()
-        .await?
+/// RPC page candidates, best first: claude.ai pages that are neither excluded nor held by an
+/// operation, and for an external browser (`owned`) only pages this server opened.
+fn rpc_candidates(targets: Vec<TargetInfo>, excluded: &HashSet<String>, held: &HashSet<String>, owned: Option<&HashSet<String>>) -> Vec<(u8, String)> {
+    let mut candidates: Vec<(u8, String)> = targets
         .into_iter()
         .filter(|target| is_claude_url(&target.url) && !excluded.contains(&target.target_id) && !held.contains(&target.target_id))
+        .filter(|target| owned.is_none_or(|owned| owned.contains(&target.target_id)))
         .map(|target| (rpc_rank(&target.url), target.target_id))
         .collect();
     candidates.sort();
+    candidates
+}
+
+async fn pick_rpc_page(session: &Session, excluded: &HashSet<String>) -> Result<Page> {
+    let held = HELD.lock().await.keys().cloned().collect::<HashSet<_>>();
+    let candidates = rpc_candidates(session.browser.pages().await?, excluded, &held, session.owned_ids().as_ref());
     let mut slot = session.rpc_page.lock().await;
     if let Some((_, target_id)) = candidates.first() {
         if let Some(page) = slot.as_ref().filter(|page| page.target_id() == target_id) {
             return Ok(page.clone());
         }
+        debug_assert!(session.owns(target_id));
         let page = session.browser.attach(target_id).await?;
         *slot = Some(page.clone());
         return Ok(page);
     }
-    let page = session.browser.new_page(HOME_URL).await?;
+    let page = session.open_page().await?;
     *slot = Some(page.clone());
     Ok(page)
 }
@@ -239,7 +294,7 @@ where
     F: FnOnce(Scoped) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
-    let page = session.browser.new_page(HOME_URL).await?;
+    let page = session.open_page().await?;
     let scoped = Scoped { page: page.clone(), org: session.org.clone(), account: session.account.clone() };
     let result = f(scoped).await;
     if let Some(held) = HELD.lock().await.get(page.target_id()) {
@@ -289,6 +344,24 @@ pub async fn hold_operation_page(page: Page, account: String, completion: BoxFut
     });
 }
 
+/// On process exit: close the pages this process opened in external browsers (held ones too, since
+/// their monitors end with the process), so no tab of ours is left behind in the user's browser.
+pub async fn release_external_pages() {
+    let sessions: Vec<Arc<Session>> = SESSIONS.lock().await.values().cloned().collect();
+    for session in sessions {
+        let Some(owned) = session.owned_ids() else { continue };
+        let Ok(targets) = session.browser.pages().await else { continue };
+        // Closed by id, without attaching: a page busy with a held operation may not answer
+        // `Page.enable` before the exit deadline.
+        for target in targets.into_iter().filter(|target| owned.contains(&target.target_id)) {
+            log_event("page.close", json!({ "reason": "exit", "pageId": target.target_id, "url": target.url }));
+            if let Err(error) = session.browser.close_target(&target.target_id).await {
+                log_event("page.close_failed", json!({ "reason": "exit", "pageId": target.target_id, "error": format!("{error:#}") }));
+            }
+        }
+    }
+}
+
 // ---- idle close ----
 
 #[derive(Debug, Default)]
@@ -303,9 +376,44 @@ fn idle_eligible(url: &str) -> bool {
     is_claude_url(url) && !is_operation_path(claude_path(url))
 }
 
-/// Close the account's Chrome when it only has idle pages; foreign work defers the close.
+/// For an external browser: the own pages an idle close may close, or `None` (defer) while an
+/// operation still holds one of them. Pages the server did not open are never listed.
+fn idle_own_pages(targets: &[TargetInfo], owned: &HashSet<String>, held: &HashSet<String>) -> Option<Vec<String>> {
+    let own: Vec<&TargetInfo> = targets.iter().filter(|target| owned.contains(&target.target_id)).collect();
+    if own.iter().any(|target| held.contains(&target.target_id)) {
+        return None;
+    }
+    Some(own.into_iter().map(|target| target.target_id.clone()).collect())
+}
+
+/// An external browser stays open: close only this server's own pages and drop the connection.
+async fn close_idle_external(account: &str) -> Result<IdleOutcome> {
+    let Some(session) = SESSIONS.lock().await.get(account).cloned() else { return Ok(IdleOutcome::default()) };
+    let owned = session.owned_ids().unwrap_or_default();
+    let held = HELD.lock().await.keys().cloned().collect::<HashSet<_>>();
+    let targets = if session.browser.is_connected() { session.browser.pages().await? } else { Vec::new() };
+    let Some(closing) = idle_own_pages(&targets, &owned, &held) else {
+        log_event("chrome.idle_close_deferred", json!({ "account": account, "external": true }));
+        return Ok(IdleOutcome { deferred: true });
+    };
+    for target_id in &closing {
+        log_event("page.close", json!({ "reason": "idle-close", "pageId": target_id }));
+        if let Err(error) = session.browser.close_target(target_id).await {
+            log_event("page.close_failed", json!({ "reason": "idle-close", "pageId": target_id, "error": format!("{error:#}") }));
+        }
+    }
+    SESSIONS.lock().await.remove(account);
+    log_event("chrome.idle_close", json!({ "account": account, "external": true, "pages": closing.len() }));
+    Ok(IdleOutcome { deferred: false })
+}
+
+/// Close the account's Chrome when it only has idle pages; foreign work defers the close. An
+/// external browser is never closed, only this server's own pages in it.
 pub async fn close_idle_chrome(account: &str) -> Result<IdleOutcome> {
-    let config = account_config(account)?;
+    let config = match account_config(account)? {
+        AccountConfig::Local(local) => local,
+        AccountConfig::External(_) => return close_idle_external(account).await,
+    };
     if !chrome::is_up(config.port).await {
         return Ok(IdleOutcome::default());
     }
@@ -432,6 +540,39 @@ mod tests {
         assert_eq!(rpc_rank("https://claude.ai/artifacts/design"), 0);
         assert_eq!(rpc_rank("https://claude.ai/recents"), 1);
         assert_eq!(rpc_rank("https://claude.ai/cowork/cse_1?artifact=x"), 2);
+    }
+
+    fn target(id: &str, url: &str) -> TargetInfo {
+        TargetInfo { target_id: id.into(), kind: "page".into(), url: url.into() }
+    }
+
+    #[test]
+    fn external_rpc_pages_are_only_our_own() {
+        let targets = || {
+            vec![
+                target("user-design", "https://claude.ai/artifacts/design"),
+                target("ours", "https://claude.ai/recents"),
+                target("ours-busy", "https://claude.ai/artifacts/design"),
+                target("user-mail", "https://mail.example/"),
+            ]
+        };
+        let none = HashSet::new();
+        let owned = HashSet::from(["ours".to_string(), "ours-busy".to_string()]);
+        let held = HashSet::from(["ours-busy".to_string()]);
+        let ids = |candidates: Vec<(u8, String)>| candidates.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        assert_eq!(ids(rpc_candidates(targets(), &none, &held, Some(&owned))), ["ours"]);
+        assert_eq!(ids(rpc_candidates(targets(), &HashSet::from(["ours".to_string()]), &held, Some(&owned))), Vec::<String>::new());
+        // A local Chrome is the server's own: any idle claude.ai page qualifies, best rank first.
+        assert_eq!(ids(rpc_candidates(targets(), &none, &held, None)), ["user-design", "ours"]);
+    }
+
+    #[test]
+    fn external_idle_close_touches_only_our_own_pages() {
+        let targets = [target("user-tab", "https://claude.ai/chat/x"), target("ours", "https://claude.ai/artifacts/design"), target("gone", "about:blank")];
+        let owned = HashSet::from(["ours".to_string(), "closed-earlier".to_string()]);
+        assert_eq!(idle_own_pages(&targets, &owned, &HashSet::new()), Some(vec!["ours".to_string()]));
+        assert_eq!(idle_own_pages(&targets, &owned, &HashSet::from(["ours".to_string()])), None);
+        assert_eq!(idle_own_pages(&targets, &HashSet::new(), &HashSet::new()), Some(Vec::new()));
     }
 
     #[test]

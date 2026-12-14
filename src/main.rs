@@ -23,7 +23,7 @@ fn main() {
         }
     };
     let code = runtime.block_on(async move {
-        if argv.is_empty() {
+        let code = if argv.is_empty() {
             match mcp::serve().await {
                 Ok(()) => 0,
                 Err(error) => {
@@ -39,7 +39,12 @@ fn main() {
                     1
                 }
             }
+        };
+        // Never leave our own tabs behind in an external browser the user runs.
+        if tokio::time::timeout(std::time::Duration::from_secs(10), session::release_external_pages()).await.is_err() {
+            util::log_event("page.release_timeout", serde_json::json!({}));
         }
+        code
     });
     // Background page holds and the CDP socket would otherwise keep the runtime alive.
     runtime.shutdown_timeout(std::time::Duration::from_millis(200));

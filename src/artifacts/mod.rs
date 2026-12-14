@@ -217,7 +217,13 @@ pub async fn list_designs(scoped: &Scoped, limit: Option<usize>, include_design_
         let updated_at = item.get("updated_at").and_then(to_iso);
         let last_viewed = viewed.get(id).cloned().flatten();
         let viewed_at = [last_viewed, updated_at.clone()].into_iter().flatten().max();
-        let session_id = item.pointer("/last_edit/cowork/0").and_then(Value::as_str).or_else(|| entry_str("sessionId")).map(str::to_string);
+        // A chat-surface Design lists its backing Cowork session under `last_edit.chat`.
+        let session_id = item
+            .pointer("/last_edit/cowork/0")
+            .or_else(|| item.pointer("/last_edit/chat/0"))
+            .and_then(Value::as_str)
+            .or_else(|| entry_str("sessionId"))
+            .map(str::to_string);
         let chat = entry_str("surface") == Some("chat");
         let mut design = json!({
             "projectId": id,
