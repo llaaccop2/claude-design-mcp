@@ -86,13 +86,20 @@ fn finish(mut out: Value, turn: Value, state: Option<&Value>, manifest: &Manifes
     out
 }
 
-/// A session that sat idle keeps its old `last_event_at` until the worker reports again, so the
-/// prompt just submitted counts as activity: a resumed turn is not called stalled at once.
-fn count_submit_as_activity(state: &mut Value, submitted_at: Option<&str>) {
-    let Some(submitted) = submitted_at.and_then(|at| parse_time_ms(&json!(at))) else { return };
-    if state.get("last_event_at").and_then(parse_time_ms).is_none_or(|last| last < submitted) {
-        state["last_event_at"] = json!(submitted_at);
+/// The session's `last_event_at` follows only client events (measured 2026-12-15: it stayed at the
+/// prompt while the worker streamed for ten minutes), so the prompt just submitted and the newest
+/// worker event count as activity too: a working turn is not called stalled.
+fn count_as_activity(state: &mut Value, at: Option<&str>) {
+    let Some(time) = at.and_then(|at| parse_time_ms(&json!(at))) else { return };
+    if state.get("last_event_at").and_then(parse_time_ms).is_none_or(|last| last < time) {
+        state["last_event_at"] = json!(at);
     }
+}
+
+/// When the newest event of the session was created (events list newest first).
+async fn newest_event_at(scoped: &Scoped, session_id: &str) -> Option<String> {
+    let page = ccr_request(scoped, &format!("{}/events?limit=1", ccr_session_path(session_id)), "GET", None).await.ok()?;
+    page.pointer("/data/0/created_at").and_then(Value::as_str).map(str::to_string)
 }
 
 async fn check_once(project_id: &str, account: &str) -> Result<Value> {
@@ -130,10 +137,13 @@ async fn check_once(project_id: &str, account: &str) -> Result<Value> {
         let state_path = ccr_session_path(&session_id);
         let (raw, manifest) = tokio::try_join!(ccr_request(&scoped, &state_path, "GET", None), get_manifest(&scoped, project_id))?;
         let mut state = auto_approve(&scoped, project_id, &session_id, raw).await;
-        count_submit_as_activity(&mut state, indexed_str("submittedAt").as_deref());
+        count_as_activity(&mut state, indexed_str("submittedAt").as_deref());
         let idle = state.get("worker_status").and_then(Value::as_str) == Some("idle")
             && state.get("status_bucket").and_then(Value::as_str).is_some_and(|bucket| FINISHED_BUCKETS.contains(&bucket));
         let pending = state.get("requires_action_details_list").and_then(Value::as_array).is_some_and(|list| !list.is_empty());
+        if !idle && !pending {
+            count_as_activity(&mut state, newest_event_at(&scoped, &session_id).await.as_deref());
+        }
         let events = if pending || !idle { Vec::new() } else { read_turn_events(&scoped, &session_id).await? };
         let signature = artifact_signature(&manifest.files);
         let turn = classify_artifact_turn(&state, &events, &signature, submit_signature.as_deref(), now_ms(), stall_ms())?;
@@ -147,14 +157,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fresh_submit_counts_as_activity_of_a_long_idle_session() {
+    fn later_activity_moves_last_event_at() {
         let mut state = json!({ "last_event_at": "2026-12-14T16:00:00Z" });
-        count_submit_as_activity(&mut state, Some("2026-12-14T17:41:30Z"));
+        count_as_activity(&mut state, Some("2026-12-14T17:41:30Z"));
         assert_eq!(state["last_event_at"], "2026-12-14T17:41:30Z");
-        count_submit_as_activity(&mut state, Some("2026-12-14T17:00:00Z"));
-        assert_eq!(state["last_event_at"], "2026-12-14T17:41:30Z", "an older submit changes nothing");
+        count_as_activity(&mut state, Some("2026-12-14T17:00:00Z"));
+        assert_eq!(state["last_event_at"], "2026-12-14T17:41:30Z", "an older time changes nothing");
         let mut unknown = json!({});
-        count_submit_as_activity(&mut unknown, None);
+        count_as_activity(&mut unknown, None);
         assert_eq!(unknown, json!({}));
     }
 }
