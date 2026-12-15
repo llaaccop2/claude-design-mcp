@@ -226,6 +226,32 @@ fn detach(command: &mut std::process::Command) {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    keep_std_handles_private();
+}
+
+/// Make this process's stdin, stdout and stderr handles non-inheritable.
+///
+/// `CreateProcess` runs with handle inheritance on, so a child inherits every inheritable handle
+/// of this process even when its own stdio is null. A shell passes its pipes to this process as
+/// inheritable handles, so a detached Chrome, which outlives this process by up to the idle close,
+/// would keep the write end of `claude-design-mcp measure … | jq` open and the reader would never
+/// see end of file. Children that ask to inherit stdio still get it: Rust duplicates those handles
+/// as inheritable for that one child.
+#[cfg(windows)]
+fn keep_std_handles_private() {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(handle: RawHandle, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+        if !handle.is_null() {
+            // SAFETY: the handle is one of this process's standard handles (or an invalid value,
+            // which the call rejects); only its inherit flag changes.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 }
 
 #[cfg(unix)]
