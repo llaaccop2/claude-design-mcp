@@ -9,7 +9,7 @@ mod flow;
 mod js;
 mod live;
 mod model;
-mod requests;
+pub(crate) mod requests;
 mod variants;
 
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ use design_system::assert_design_system_choice;
 use edit::FileText;
 use flow::{CreateArgs, IterateArgs};
 use live::Live;
+pub(crate) use live::send_request;
 use model::{resolve_effort, resolve_optional_model};
 
 const BOOTSTRAP_EMAIL: &str = r#"(async () => {

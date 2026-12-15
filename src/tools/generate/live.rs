@@ -23,6 +23,16 @@ use crate::artifacts::{Manifest, TypeSlugs, check, get_manifest, index, resolve_
 use crate::session::{Session, ensure_session, hold_operation_page, with_operation_page, with_rpc_page};
 use crate::util::{env_ms, log_event, now_ms};
 
+/// Send one built request from a claude.ai page with the headers its API needs.
+pub(crate) async fn send_request(scoped: &Scoped, request: &Request) -> Result<Value> {
+    let body = request.body.as_ref();
+    match request.api {
+        Api::Frame => frame_request(scoped, request.method, &request.path, body).await,
+        Api::Ccr => ccr_request(scoped, &request.path, request.method, body).await,
+        Api::Plain => design_api_request(scoped, request.method, &request.path, body).await,
+    }
+}
+
 /// The account's session.
 pub(crate) struct Live {
     session: Arc<Session>,
@@ -153,12 +163,7 @@ impl Ops for LiveOps {
     }
 
     async fn call(&self, request: Request) -> Result<Value> {
-        let body = request.body.as_ref();
-        match request.api {
-            Api::Frame => frame_request(&self.scoped, request.method, &request.path, body).await,
-            Api::Ccr => ccr_request(&self.scoped, &request.path, request.method, body).await,
-            Api::Plain => design_api_request(&self.scoped, request.method, &request.path, body).await,
-        }
+        send_request(&self.scoped, &request).await
     }
 
     async fn upload(&self, path: &str, file: &Path) -> Result<Value> {

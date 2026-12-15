@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert!(handle(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.is_none());
         let list = handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await.unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 21);
         let unknown = handle(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } })).await.unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
     }

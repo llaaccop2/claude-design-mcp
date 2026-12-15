@@ -118,6 +118,42 @@ pub fn available_models(org: &str) -> Request {
     )
 }
 
+/// `/api/frame/comments/<id>[/<suffix>]`: an artifact's comment threads.
+fn comments_path(project_id: &str, suffix: &[&str]) -> String {
+    let mut path = format!("/api/frame/comments/{}", encode(project_id));
+    for part in suffix {
+        path.push('/');
+        path.push_str(&encode(part));
+    }
+    path
+}
+
+/// `GET /api/frame/comments/<id>`: `{ v, threads: [{ id, anchor, created_at, comments, resolved_at? }] }`.
+pub fn list_comments(project_id: &str) -> Request {
+    Request::new(Api::Frame, "GET", comments_path(project_id, &[]), None)
+}
+
+/// `POST /api/frame/comments/<id>`: a new pinned thread. `thread_id` (a v4 uuid chosen by the
+/// client, as the web app does) makes a retry land on the same thread.
+pub fn create_comment(project_id: &str, thread_id: &str, text: &str, anchor: Value) -> Request {
+    Request::new(Api::Frame, "POST", comments_path(project_id, &[]), Some(json!({ "text": text, "anchor": anchor, "id": thread_id })))
+}
+
+/// `POST /api/frame/comments/<id>/<thread>`: a reply; `comment_id` is the client-chosen id.
+pub fn reply_comment(project_id: &str, thread_id: &str, comment_id: &str, text: &str) -> Request {
+    Request::new(Api::Frame, "POST", comments_path(project_id, &[thread_id]), Some(json!({ "text": text, "id": comment_id })))
+}
+
+/// `POST /api/frame/comments/<id>/<thread>/resolve`: resolve (`true`) or reopen (`false`) a thread.
+pub fn resolve_comment(project_id: &str, thread_id: &str, resolved: bool) -> Request {
+    Request::new(Api::Frame, "POST", comments_path(project_id, &[thread_id, "resolve"]), Some(json!({ "resolved": resolved })))
+}
+
+/// `POST /api/frame/comments/<id>/<thread>/delete`: delete a thread with its replies.
+pub fn delete_comment_thread(project_id: &str, thread_id: &str) -> Request {
+    Request::new(Api::Frame, "POST", comments_path(project_id, &[thread_id, "delete"]), Some(json!({})))
+}
+
 /// Where Cowork attachments are uploaded (multipart field `file`).
 pub fn attachments_path(org: &str) -> String {
     format!("/api/organizations/{}/cowork/attachments", encode(org))
@@ -307,6 +343,21 @@ mod tests {
         assert!(grounded.ends_with("reading it with `paths` if your tool has that.</system-reminder>"));
         let existing = artifact_context("abc", "Design System", ArtifactNote::Existing);
         assert!(existing.contains("works on the Design System artifact at https://claude.ai/code/artifact/abc."));
+    }
+
+    #[test]
+    fn builds_comment_requests() {
+        let anchor = json!({ "path": "dca000000000000050005000:nth-of-type(1)", "x": 0.5, "y": 0.5 });
+        assert_eq!(list_comments("a b"), Request::new(Api::Frame, "GET", "/api/frame/comments/a%20b".into(), None));
+        let create = create_comment("p", "t", "Fix", anchor.clone());
+        assert_eq!((create.method, create.path.as_str()), ("POST", "/api/frame/comments/p"));
+        assert_eq!(create.body, Some(json!({ "text": "Fix", "anchor": anchor, "id": "t" })));
+        let reply = reply_comment("p", "t", "c", "Done");
+        assert_eq!((reply.path.as_str(), reply.body), ("/api/frame/comments/p/t", Some(json!({ "text": "Done", "id": "c" }))));
+        assert_eq!(resolve_comment("p", "t", false).path, "/api/frame/comments/p/t/resolve");
+        assert_eq!(resolve_comment("p", "t", false).body, Some(json!({ "resolved": false })));
+        let delete = delete_comment_thread("p", "t");
+        assert_eq!((delete.method, delete.path.as_str(), delete.body), ("POST", "/api/frame/comments/p/t/delete", Some(json!({}))));
     }
 
     #[test]

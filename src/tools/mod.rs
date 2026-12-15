@@ -2,6 +2,7 @@
 
 pub mod generate;
 pub mod read;
+pub mod review;
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -89,6 +90,11 @@ async fn run(name: &str, args: Value, ctx: Ctx) -> Result<Value> {
         "design_delete" => read::design_delete(args, ctx).await,
         "design_pull" => read::design_pull(args, ctx).await,
         "design_preview" => read::design_preview(args, ctx).await,
+        "design_measure" => review::design_measure(args, ctx).await,
+        "design_annotate" => review::design_annotate(args, ctx).await,
+        "design_comments" => review::design_comments(args, ctx).await,
+        "design_comment" => review::design_comment(args, ctx).await,
+        "design_comment_resolve" => review::design_comment_resolve(args, ctx).await,
         other => bail!("unknown tool {other}"),
     }
 }
@@ -141,7 +147,7 @@ mod tests {
     #[test]
     fn every_tool_has_a_schema() {
         let names = tool_names();
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 21);
         for tool in TOOLS.as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object", "{}", tool["name"]);
             assert!(tool["description"].as_str().is_some_and(|text| !text.is_empty()));

@@ -17,7 +17,11 @@ pub const USAGE: &str = "usage: claude-design-mcp [<command> ...]
   create <prompt> [name] [--no-wait] [--model M] [--effort E] [--design-system NAME | --without-design-system] [--attach FILE]...
   iterate <projectId> <prompt...> [--no-wait] [--model M] [--effort E] [--design-system NAME]
   pull <projectId|name> [dir] [--zip]
-  preview <projectId|name> [dir] [width]
+  preview <projectId|name> [dir] [width] [--full-page]
+  measure <file.html> | <projectId> <path>
+                                    layout facts of one rendered board
+  annotate <spec.json> [--out PNG]  review sheet from a design_annotate JSON file
+  comments <projectId>              pinned comment threads of a design
   get <projectId> <path>
   status <projectId>
   check <projectId>
@@ -165,13 +169,27 @@ pub async fn run(argv: Vec<String>) -> Result<i32> {
             ("design_pull", merge(object(vec![(key, value), ("dir", json!(positional.get(1)))]), flags))
         }
         "preview" => {
-            let (key, value) = target(rest.first());
-            let width = match rest.get(2) {
+            let (positional, flags) = parse_flags(rest, &HashMap::from([("--full-page", switch("fullPage", true))]))?;
+            let (key, value) = target(positional.first());
+            let width = match positional.get(2) {
                 Some(width) => json!(width.parse::<f64>().map_err(|_| anyhow!("width must be a number"))?),
                 None => Value::Null,
             };
-            ("design_preview", object(vec![(key, value), ("dir", json!(rest.get(1))), ("width", width)]))
+            ("design_preview", merge(object(vec![(key, value), ("dir", json!(positional.get(1))), ("width", width)]), flags))
         }
+        "measure" => match rest {
+            [file] => ("design_measure", json!({ "file": file })),
+            [project, path] => ("design_measure", json!({ "projectId": project, "path": path })),
+            _ => bail!("usage: claude-design-mcp measure <file.html> | <projectId> <path>"),
+        },
+        "annotate" => {
+            let (positional, flags) = parse_flags(rest, &HashMap::from([("--out", option("out"))]))?;
+            let file = positional.first().ok_or_else(|| anyhow!("usage: claude-design-mcp annotate <spec.json> [--out PNG]"))?;
+            let text = std::fs::read_to_string(file).map_err(|error| anyhow!("cannot read {file}: {error}"))?;
+            let spec: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|error| anyhow!("invalid JSON in {file}: {error}"))?;
+            ("design_annotate", merge(spec, flags))
+        }
+        "comments" => ("design_comments", object(vec![("projectId", json!(rest.first()))])),
         "get" => ("design_get", object(vec![("projectId", json!(rest.first())), ("path", json!(rest.get(1)))])),
         "status" => ("design_status", object(vec![("projectId", json!(rest.first()))])),
         "check" => ("design_check", object(vec![("projectId", json!(rest.first()))])),

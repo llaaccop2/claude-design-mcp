@@ -180,7 +180,7 @@
   },
   {
     "name": "design_preview",
-    "description": "Headless artifact PNG; path accepts ?query/#hash; optional CSS-pixel clip. Caps: 20000h/10000w/40M pixels.",
+    "description": "Headless artifact PNG; path accepts ?query/#hash; optional CSS-pixel clip; fullPage captures content beyond a fixed-height frame. Caps: 20000h/10000w/40M pixels.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -238,6 +238,10 @@
         "account": {
           "type": "string",
           "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        },
+        "fullPage": {
+          "type": "boolean",
+          "description": "Grow fixed-height frames (such as a 844px phone board) to their content and capture the whole height."
         }
       },
       "required": []
@@ -293,7 +297,7 @@
   },
   {
     "name": "design_history",
-    "description": "Prompt turns (incl. typed in claude.ai) with cost. Background API.",
+    "description": "Prompt turns (incl. typed in claude.ai) with their replies and cost. Background API.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -306,6 +310,10 @@
         "account": {
           "type": "string",
           "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        },
+        "replyChars": {
+          "type": "number",
+          "description": "Cut each reply to this many characters (default: whole replies)."
         }
       },
       "required": [
@@ -505,6 +513,313 @@
         }
       },
       "required": []
+    }
+  },
+  {
+    "name": "design_measure",
+    "description": "Render one board (a design file, or a local HTML file such as a pulled *.dc.html) and return layout facts: font size x weight pairs with counts and samples, text left-edge x histogram, right edges of numeric text, interactive elements with heights (flagging < 44px), corner radii, text and background colours. Size defaults to the board's declared $preview size.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "A file of the design (with projectId or name)."
+        },
+        "file": {
+          "type": "string",
+          "description": "A local HTML file; its folder is served with it."
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ],
+          "description": "Adds ?theme= for boards that read it."
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. The account's browser renders the board."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_annotate",
+    "description": "Review sheet: render each board, box every finding on its real elements (2px red box, numbered red circle; blue dashed guides), and compose one PNG with a title, labelled board columns and a two-column legend. Unresolved targets are listed in the result and the legend. postComments: true also pins each finding as a Claude Design comment on the same element (design-file boards only).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "boards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "A file of the design."
+              },
+              "file": {
+                "type": "string",
+                "description": "A local HTML file."
+              },
+              "label": {
+                "type": "string"
+              },
+              "width": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              },
+              "theme": {
+                "type": "string",
+                "enum": [
+                  "light",
+                  "dark"
+                ]
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "n": {
+                "type": [
+                  "number",
+                  "string"
+                ]
+              },
+              "board": {
+                "type": [
+                  "string",
+                  "array"
+                ],
+                "description": "Board label, path or file (or a list); optional with one board.",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "target": {
+                "type": "object",
+                "description": "{selector} | {text} (smallest element containing it) | {rect: {x, y, w, h}} | {point: {x, y}}, in board CSS px."
+              },
+              "all": {
+                "type": "boolean",
+                "description": "Box every match, not only the first."
+              },
+              "note": {
+                "type": "string"
+              },
+              "severity": {
+                "type": "string",
+                "enum": [
+                  "P0",
+                  "P1",
+                  "P2"
+                ]
+              }
+            },
+            "required": [
+              "n",
+              "target",
+              "note"
+            ]
+          }
+        },
+        "guides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "board": {
+                "type": "string"
+              },
+              "x": {
+                "type": "number"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "x"
+            ]
+          }
+        },
+        "title": {
+          "type": "string"
+        },
+        "legendTitle": {
+          "type": "string"
+        },
+        "out": {
+          "type": "string",
+          "description": "PNG path to write."
+        },
+        "maxWidth": {
+          "type": "number",
+          "description": "Sheet width cap in px (default 2400)."
+        },
+        "columns": {
+          "type": "number",
+          "description": "Boards per row (default: as many as fit)."
+        },
+        "postComments": {
+          "type": "boolean"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. The account's browser renders the boards."
+        }
+      },
+      "required": [
+        "boards",
+        "findings",
+        "out"
+      ]
+    }
+  },
+  {
+    "name": "design_comments",
+    "description": "List a design's pinned comment threads: board, anchor, label, resolved state and replies. Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "includeResolved": {
+          "type": "boolean",
+          "description": "Default true."
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "design_comment",
+    "description": "Pin a comment on a board of a design, anchored to the element a target picks ({selector} | {text} | {point: {x, y}} | {rect}), as the web app's comment mode does; or reply to a thread with threadId. Claude Design reads open comments with its read_comments tool when asked to address them. Does not start a Claude turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "board": {
+          "type": "string",
+          "description": "A file of the design, e.g. Main.dc.html."
+        },
+        "target": {
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Reply to this thread instead of pinning a new one."
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "theme": {
+          "type": "string",
+          "enum": [
+            "light",
+            "dark"
+          ]
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "text"
+      ]
+    }
+  },
+  {
+    "name": "design_comment_resolve",
+    "description": "Resolve a comment thread (resolved: false reopens it; delete: true deletes it with its replies). Background API.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean",
+          "description": "Default true."
+        },
+        "delete": {
+          "type": "boolean"
+        },
+        "caller": {
+          "type": "object"
+        },
+        "account": {
+          "type": "string",
+          "description": "Default main. Other accounts (sub or added) only on request, or when design_usage shows main short of publishes for the planned work; design_login with a new name adds one."
+        }
+      },
+      "required": [
+        "threadId"
+      ]
     }
   }
 ]
