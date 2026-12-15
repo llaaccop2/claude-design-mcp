@@ -4,8 +4,10 @@
 //! Every request of the page is intercepted with the CDP Fetch domain: the preview origin is served
 //! from the in-memory assets (a missing document, stylesheet or script fails the render, other
 //! misses are reported), other main-frame navigations are aborted and third-party subresources
-//! (web fonts, CDNs) load normally. The capture is bounded to 10000 x 20000 CSS px and 40M pixels.
-//! Each step is named with [`phase::enter`], so a timeout says where a render was stuck.
+//! (web fonts, CDNs) load normally. Scrollbars are hidden (`Emulation.setScrollbarsHidden`), as on
+//! a phone, so no capture shows one and scroll containers lay out at their full width. The capture
+//! is bounded to 10000 x 20000 CSS px and 40M pixels. Each step is named with [`phase::enter`], so a
+//! timeout says where a render was stuck.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -433,6 +435,9 @@ where
     Fut: Future<Output = Result<T>>,
 {
     page.set_viewport(options.viewport.0 as u32, options.viewport.1 as u32, 1.0).await?;
+    // Captures never show scrollbars: a board is a phone or desktop frame whose scrollbars are
+    // overlays on the device; hidden ones also give scroll containers their full width.
+    page.send("Emulation.setScrollbarsHidden", json!({ "hidden": true })).await?;
     phase::enter(format!("loading {target}"));
     page.goto_with_timeout(&format!("{target_url}{}", options.suffix), remaining(deadline).max(Duration::from_millis(1))).await?;
     wait_for_network_idle(page, state, target, deadline).await?;
