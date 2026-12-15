@@ -5,8 +5,9 @@
 //! from the in-memory assets (a missing document, stylesheet or script fails the render, other
 //! misses are reported), other main-frame navigations are aborted and third-party subresources
 //! (web fonts, CDNs) load normally. The capture is bounded to 10000 x 20000 CSS px and 40M pixels.
+//! Each step is named with [`phase::enter`], so a timeout says where a render was stuck.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -22,6 +23,7 @@ use super::assets::{Assets, canonical_map_key, canonical_request_path, resolve_a
 use crate::api::encode;
 use crate::cdp::{Browser, Page};
 use crate::session::close_page;
+use crate::tools::phase;
 use crate::util::log_event;
 
 pub const PREVIEW_ORIGIN: &str = "http://claude-design-preview.localhost";
@@ -33,6 +35,9 @@ const MAX_CAPTURE_HEIGHT: f64 = 20_000.0;
 const MAX_CAPTURE_PIXELS: f64 = 40_000_000.0;
 const MAX_CLOSE: Duration = Duration::from_secs(5);
 const NETWORK_IDLE: Duration = Duration::from_millis(500);
+/// In-flight request URLs a step names, each cut to this many characters.
+const SHOWN_REQUESTS: usize = 3;
+const SHOWN_URL_CHARS: usize = 120;
 const FATAL_RESOURCE_TYPES: [&str; 3] = ["Document", "Stylesheet", "Script"];
 static FATAL_EXTENSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:css|js|mjs|html?)$").unwrap());
 static INVOCATIONS: AtomicU64 = AtomicU64::new(0);
@@ -172,7 +177,8 @@ const EXPAND_PAGE: &str = r#"(() => {
 struct RouteState {
     fatal_missing: Vec<String>,
     missing: Vec<String>,
-    inflight: HashSet<String>,
+    /// Request id → URL of the requests still loading.
+    inflight: HashMap<String, String>,
     last_activity: Option<Instant>,
 }
 
@@ -189,7 +195,29 @@ fn missing_assets_error(paths: &[String]) -> anyhow::Error {
 }
 
 fn attempt_timeout_error(budget: Duration) -> anyhow::Error {
-    anyhow!("design_preview: render attempt timed out after {}ms", budget.as_millis().max(1))
+    let step = phase::current().map(|step| format!(" while {step}")).unwrap_or_default();
+    anyhow!("render timed out after {}{step}", phase::duration_text(budget.max(Duration::from_millis(1))))
+}
+
+/// The step of a loading page: its load event, then network idle, with the requests still in
+/// flight (at most three URLs, sorted, each cut to 120 characters).
+fn loading_step(target: &str, loaded: bool, mut pending: Vec<&str>) -> String {
+    let base = if loaded { format!("waiting for network idle on {target}") } else { format!("waiting for {target} to finish loading") };
+    if pending.is_empty() {
+        return base;
+    }
+    pending.sort_unstable();
+    let count = pending.len();
+    let shown: Vec<String> = pending
+        .iter()
+        .take(SHOWN_REQUESTS)
+        .map(|url| match url.char_indices().nth(SHOWN_URL_CHARS) {
+            Some((cut, _)) => format!("{}…", &url[..cut]),
+            None => url.to_string(),
+        })
+        .collect();
+    let more = if count > SHOWN_REQUESTS { format!(", {} more", count - SHOWN_REQUESTS) } else { String::new() };
+    format!("{base} ({count} request{} in flight: {}{more})", if count == 1 { "" } else { "s" }, shown.join(", "))
 }
 
 /// `<stem>.tmp-<pid>-<n>-1<ext>` beside the output file.
@@ -305,8 +333,9 @@ fn spawn_router(browser: Arc<Browser>, session: String, router: Router) -> tokio
                     });
                 }
                 "Network.requestWillBeSent" => {
+                    let url = event.params.pointer("/request/url").and_then(Value::as_str).unwrap_or_default().to_string();
                     let mut state = router.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    state.inflight.insert(field("requestId"));
+                    state.inflight.insert(field("requestId"), url);
                     state.last_activity = Some(Instant::now());
                 }
                 "Network.loadingFinished" | "Network.loadingFailed" => {
@@ -320,20 +349,28 @@ fn spawn_router(browser: Arc<Browser>, session: String, router: Router) -> tokio
     })
 }
 
-/// Wait for the loaded document and 500 ms without in-flight requests (Playwright `networkidle`).
-async fn wait_for_network_idle(page: &Page, state: &Mutex<RouteState>, deadline: Instant) -> Result<()> {
+/// Wait for the loaded document and 500 ms without in-flight requests (Playwright `networkidle`),
+/// naming the requests still in flight as the current step.
+async fn wait_for_network_idle(page: &Page, state: &Mutex<RouteState>, target: &str, deadline: Instant) -> Result<()> {
+    let mut step = String::new();
     loop {
-        let complete =
-            page.evaluate_with_timeout("document.readyState", Duration::from_secs(5)).await.ok().and_then(|state| state.as_str().map(str::to_string));
-        let idle = {
+        let wait = remaining(deadline).clamp(Duration::from_millis(1), Duration::from_secs(5));
+        let complete = page.evaluate_with_timeout("document.readyState", wait).await.ok().and_then(|state| state.as_str().map(str::to_string));
+        let loaded = complete.as_deref() == Some("complete");
+        let (idle, now) = {
             let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.inflight.is_empty() && state.last_activity.is_none_or(|at| at.elapsed() >= NETWORK_IDLE)
+            let idle = state.inflight.is_empty() && state.last_activity.is_none_or(|at| at.elapsed() >= NETWORK_IDLE);
+            (idle, loading_step(target, loaded, state.inflight.values().map(String::as_str).collect()))
         };
-        if complete.as_deref() == Some("complete") && idle {
+        if loaded && idle {
             return Ok(());
         }
+        if now != step {
+            phase::enter(now.clone());
+            step = now;
+        }
         if Instant::now() >= deadline {
-            bail!("page did not reach network idle in time");
+            bail!("page did not reach network idle in time: {step}");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -381,21 +418,39 @@ fn fatal_missing(state: &Mutex<RouteState>) -> Result<()> {
 
 /// Load the document on an attached page whose requests the router answers, wait for network idle
 /// and fonts, then run `f` on it. Missing documents, stylesheets or scripts fail the attempt.
-async fn render_on<T, F, Fut>(page: &Page, state: &Mutex<RouteState>, target_url: &str, options: &RenderOptions, deadline: Instant, f: F) -> Result<T>
+/// `target` is the document's project path, as the steps name it.
+async fn render_on<T, F, Fut>(
+    page: &Page,
+    state: &Mutex<RouteState>,
+    target: &str,
+    target_url: &str,
+    options: &RenderOptions,
+    deadline: Instant,
+    f: F,
+) -> Result<T>
 where
     F: FnOnce(Loaded) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
     page.set_viewport(options.viewport.0 as u32, options.viewport.1 as u32, 1.0).await?;
+    phase::enter(format!("loading {target}"));
     page.goto_with_timeout(&format!("{target_url}{}", options.suffix), remaining(deadline).max(Duration::from_millis(1))).await?;
-    wait_for_network_idle(page, state, deadline).await?;
+    wait_for_network_idle(page, state, target, deadline).await?;
+    phase::enter(format!("waiting for web fonts on {target}"));
     let font_wait = remaining(deadline).min(Duration::from_secs(5));
     if !font_wait.is_zero() {
         let _ = tokio::time::timeout(font_wait, page.evaluate_with_timeout("document.fonts.ready.then(() => true)", font_wait)).await;
     }
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let page_size = page.evaluate("({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })").await?;
+    phase::enter(format!("reading the page size of {target}"));
+    let page_size = page
+        .evaluate_with_timeout(
+            "({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })",
+            remaining(deadline).max(Duration::from_millis(1)),
+        )
+        .await?;
     fatal_missing(state)?;
+    phase::enter(format!("working on the loaded {target}"));
     let value = f(Loaded { page: page.clone(), page_size, deadline }).await?;
     fatal_missing(state)?;
     if remaining(deadline).is_zero() {
@@ -411,6 +466,7 @@ pub async fn render_to_file(browser: &Arc<Browser>, assets: Arc<Assets>, target_
     let tmp = &tmp_file;
     let outcome = with_rendered_page(browser, assets, target_path, options, |mut loaded, missing_assets| async move {
         if options.full_page {
+            phase::enter(format!("growing {target_path} to its full height"));
             let grown = loaded.page.evaluate_with_timeout(EXPAND_PAGE, loaded.remaining()).await?;
             let height = positive_integer(grown.get("height"), options.viewport.1).clamp(options.viewport.1, MAX_CAPTURE_HEIGHT as i64);
             loaded.page.set_viewport(options.viewport.0 as u32, height as u32, 1.0).await?;
@@ -421,6 +477,7 @@ pub async fn render_to_file(browser: &Arc<Browser>, assets: Arc<Assets>, target_
         if let Some(parent) = out_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        phase::enter(format!("capturing {target_path}"));
         let image = capture(&loaded.page, image_format(out_file), plan.clip, loaded.remaining()).await?;
         std::fs::write(tmp, image)?;
         std::fs::rename(tmp, out_file)?;
@@ -444,9 +501,11 @@ where
     Fut: Future<Output = Result<T>>,
 {
     let deadline = Instant::now() + options.budget;
+    phase::enter(format!("waiting for another render to finish before {target_path}"));
     let _turn = tokio::time::timeout(remaining(deadline), RENDER_LOCK.lock()).await.map_err(|_| attempt_timeout_error(options.budget))?;
     let target_key = canonical_map_key(target_path)?;
     let target_url = encoded_project_url(target_path);
+    phase::enter(format!("opening a background page for {target_path}"));
     let context = browser.send("Target.createBrowserContext", json!({}), None).await?;
     let context_id = context.get("browserContextId").and_then(Value::as_str).ok_or_else(|| anyhow!("Target.createBrowserContext returned no id"))?.to_string();
     let outcome = async {
@@ -467,7 +526,7 @@ where
                 let missing: Box<dyn Fn() -> Vec<String> + Send> =
                     Box::new(move || listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).missing.clone());
                 let callback = |loaded| f(loaded, missing);
-                match tokio::time::timeout(remaining(deadline), render_on(&page, &state, &target_url, options, deadline, callback)).await {
+                match tokio::time::timeout(remaining(deadline), render_on(&page, &state, target_path, &target_url, options, deadline, callback)).await {
                     Ok(result) => result,
                     Err(_) => Err(attempt_timeout_error(options.budget)),
                 }
@@ -478,6 +537,7 @@ where
         }
         .await;
         let reason = if rendered.is_ok() { "preview-complete" } else { "preview-error" };
+        phase::enter(format!("closing the page of {target_path}"));
         if tokio::time::timeout(MAX_CLOSE, close_page(&page, reason, None)).await.is_err() {
             log_event("page.close_abandoned", json!({ "reason": "bounded-timeout" }));
         }
@@ -547,6 +607,24 @@ mod tests {
         assert_eq!(clipped.captured_size, json!({ "width": 100.5, "height": 50 }));
         assert_eq!(clipped.clip, clip);
         assert!(!clipped.truncated);
+    }
+
+    #[test]
+    fn names_the_requests_a_load_waits_for() {
+        assert_eq!(loading_step("Main.dc.html", true, vec![]), "waiting for network idle on Main.dc.html");
+        assert_eq!(
+            loading_step("Main.dc.html", false, vec!["https://cdn.example/b.png"]),
+            "waiting for Main.dc.html to finish loading (1 request in flight: https://cdn.example/b.png)"
+        );
+        let long = format!("https://cdn.example/{}", "x".repeat(200));
+        let step = loading_step("a.html", true, vec!["https://e.example/d", &long, "https://e.example/c", "https://e.example/a"]);
+        assert_eq!(
+            step,
+            format!(
+                "waiting for network idle on a.html (4 requests in flight: https://cdn.example/{}…, https://e.example/a, https://e.example/c, 1 more)",
+                "x".repeat(100)
+            )
+        );
     }
 
     #[test]

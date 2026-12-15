@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use regex::Regex;
@@ -12,12 +12,24 @@ use super::assets::{Assets, canonical_map_key, load_artifact_assets};
 use super::render::{RenderOptions, normalize_viewport, render_to_file, validate_clip};
 use super::{Ctx, on_rpc, utf16_prefix};
 use crate::artifacts::{get_manifest, resolve_design};
-use crate::util::{arg_str, expand_home, nfc, sanitize_name, sha256_hex};
+use crate::tools::phase::{self, bounded};
+use crate::util::{arg_str, env_ms, expand_home, nfc, sanitize_name, sha256_hex};
 
+/// The time budget of one render attempt.
 pub const PREVIEW_TIMEOUT: Duration = Duration::from_secs(90);
+/// Time for loading a design's or a folder's files, beside the browser session.
+const LOAD_ALLOWANCE: Duration = Duration::from_secs(60);
 const MAX_FILE_COUNT: usize = 300;
 const MAX_DECODED_BYTES: usize = 100 * 1024 * 1024;
 static SEPARATORS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\\/]+").unwrap());
+
+/// The overall limit of a call that renders `renders` pages: the browser session (a Chrome launch
+/// and sign-in probe, twice when a login window hands over to headless Chrome), loading files, and
+/// [`PREVIEW_TIMEOUT`] per render.
+pub(crate) fn render_limit(renders: usize) -> Duration {
+    let session = env_ms("CLAUDE_DESIGN_LAUNCH_TIMEOUT_MS", 15_000) + env_ms("CLAUDE_DESIGN_READY_TIMEOUT_MS", 45_000);
+    Duration::from_millis(2 * session) + LOAD_ALLOWANCE + PREVIEW_TIMEOUT * renders.max(1) as u32
+}
 
 /// `CLAUDE_DESIGN_DIR` or the current directory.
 pub fn default_out() -> PathBuf {
@@ -99,21 +111,21 @@ pub(crate) fn canonical_assets(assets: &Assets) -> Result<Assets> {
 pub async fn design_preview(args: Value, ctx: Ctx) -> Result<Value> {
     let clip = validate_clip(args.get("clip"))?;
     let args = &args;
-    on_rpc(&ctx, |scoped| async move {
+    let work = on_rpc(&ctx, |scoped| async move {
+        phase::enter("resolving the design");
         let design = resolve_design(&scoped, arg_str(args, "projectId"), arg_str(args, "name")).await?;
         let project_id = design["projectId"].as_str().unwrap_or_default().to_string();
+        phase::enter(format!("loading the files of design {project_id}"));
         let manifest = get_manifest(&scoped, &project_id).await?;
         let (assets, _, _) = load_artifact_assets(&project_id, &manifest).await?;
         let requested = args.get("path").and_then(Value::as_str).map(|path| path.strip_prefix("project/").unwrap_or(path));
         let out = args.get("dir").filter(|dir| !dir.is_null()).or_else(|| args.get("out")).and_then(Value::as_str).filter(|dir| !dir.is_empty());
         let project_name = design.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(&project_id).to_string();
-        let started = Instant::now();
-        let preview = preview_project(&scoped.page, &project_id, &assets, requested, out, &project_name, clip, args, started);
-        let mut result = tokio::time::timeout(PREVIEW_TIMEOUT, preview).await.map_err(|_| anyhow!("design_preview: render timed out after 90s"))??;
+        let mut result = preview_project(&scoped.page, &project_id, &assets, requested, out, &project_name, clip, args).await?;
         result["backend"] = json!("artifacts");
         Ok(result)
-    })
-    .await
+    });
+    bounded("design_preview", render_limit(1), work).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -126,7 +138,6 @@ async fn preview_project(
     project_name: &str,
     clip: Option<super::render::Clip>,
     args: &Value,
-    started: Instant,
 ) -> Result<Value> {
     let (requested_path, suffix) = match requested {
         Some(path) => split_preview_path(path),
@@ -145,7 +156,7 @@ async fn preview_project(
         viewport: board_viewport(args, assets.get(&required_key).map(|asset| String::from_utf8_lossy(&asset.bytes)).as_deref()),
         clip,
         suffix: suffix.clone(),
-        budget: PREVIEW_TIMEOUT.saturating_sub(started.elapsed()),
+        budget: PREVIEW_TIMEOUT,
         full_page: args.get("fullPage").and_then(Value::as_bool) == Some(true),
     };
     let rendered = render_to_file(page.browser(), assets, &target_path, &out_file, &options).await?;
@@ -195,6 +206,13 @@ mod tests {
         assert_ne!(preview_filename("a.html", "?a"), preview_filename("a.html", "#a"));
         let long = preview_filename("a.html", &format!("#{}", "x".repeat(100)));
         assert_eq!(long.len(), "a.html-".len() + 48 + 1 + 12 + ".png".len());
+    }
+
+    #[test]
+    fn bounds_calls_by_their_renders() {
+        assert_eq!(render_limit(3) - render_limit(1), PREVIEW_TIMEOUT * 2);
+        assert_eq!(render_limit(0), render_limit(1));
+        assert!(render_limit(1) > PREVIEW_TIMEOUT + LOAD_ALLOWANCE);
     }
 
     #[test]

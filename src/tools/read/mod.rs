@@ -30,7 +30,9 @@ where
     F: Fn(Scoped) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
+    super::phase::enter(format!("starting the browser session of account {}", ctx.account));
     let session = ensure_session(&ctx.account, false, false).await?;
+    super::phase::enter(format!("opening a background claude.ai page of account {}", ctx.account));
     with_rpc_page(&session, f).await
 }
 

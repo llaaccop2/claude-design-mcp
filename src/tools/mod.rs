@@ -1,6 +1,7 @@
 //! Tool registry and dispatch shared by the MCP server and the CLI.
 
 pub mod generate;
+pub(crate) mod phase;
 pub mod read;
 pub mod review;
 

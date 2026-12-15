@@ -19,14 +19,15 @@ use serde_json::{Value, json};
 use super::Ctx;
 use super::generate::requests::create_comment;
 use super::generate::send_request;
+use super::phase::{self, bounded};
 use super::read::assets::{Asset, Assets, canonical_map_key, load_artifact_assets, load_local_assets};
 use super::read::on_rpc;
-use super::read::preview::{PREVIEW_TIMEOUT, board_viewport, canonical_assets, path_text, resolve_dir};
+use super::read::preview::{PREVIEW_TIMEOUT, board_viewport, canonical_assets, path_text, render_limit, resolve_dir};
 use super::read::render::{Clip, Loaded, RenderOptions, capture, capture_plan, normalize_viewport, with_rendered_page};
 use crate::api::Scoped;
 use crate::artifacts::{get_manifest, resolve_design};
 use crate::cdp::Browser;
-use crate::util::{arg_bool, arg_str, expand_home};
+use crate::util::{arg_bool, arg_str, env_ms, expand_home};
 pub use comments::{design_comment, design_comment_resolve, design_comments};
 use scripts::{MEASURE, OVERLAY, RESOLVE, call};
 use sheet::{DEFAULT_MAX_WIDTH, LegendItem, SheetBoard, layout, legend_order, sheet_html};
@@ -156,8 +157,10 @@ pub(crate) async fn prepare_boards(scoped: &Scoped, args: &Value, specs: &[Board
     let mut project = None;
     let mut design_assets: Option<Arc<Assets>> = None;
     if specs.iter().any(|spec| matches!(spec.source, Source::Artifact(_))) {
+        phase::enter("resolving the design");
         let design = resolve_design(scoped, arg_str(args, "projectId"), arg_str(args, "name")).await?;
         let project_id = design["projectId"].as_str().unwrap_or_default().to_string();
+        phase::enter(format!("loading the files of design {project_id}"));
         let manifest = get_manifest(scoped, &project_id).await?;
         let (assets, _, _) = load_artifact_assets(&project_id, &manifest).await?;
         design_assets = Some(Arc::new(canonical_assets(&assets)?));
@@ -181,6 +184,7 @@ pub(crate) async fn prepare_boards(scoped: &Scoped, args: &Value, specs: &[Board
                 let assets = match folders.get(&folder) {
                     Some(assets) => assets.clone(),
                     None => {
+                        phase::enter(format!("reading the files beside {}", file.display()));
                         let (assets, _) = load_local_assets(file).with_context(|| format!("cannot load {}", file.display()))?;
                         let assets = Arc::new(canonical_assets(&assets)?);
                         folders.insert(folder, assets.clone());
@@ -220,10 +224,11 @@ pub async fn design_measure(args: Value, ctx: Ctx) -> Result<Value> {
     let spec = BoardSpec::parse(&args)?;
     let args = &args;
     let spec = &spec;
-    on_rpc(&ctx, |scoped| async move {
+    let work = on_rpc(&ctx, |scoped| async move {
         let (project_id, boards) = prepare_boards(&scoped, args, std::slice::from_ref(spec)).await?;
         let board = &boards[0];
         let (mut facts, missing) = render_board(scoped.page.browser(), board, |loaded, missing| async move {
+            phase::enter(format!("measuring board {}", board.spec.label));
             let facts = loaded.page.evaluate_with_timeout(&call(MEASURE, &json!({ "cap": LIST_CAP, "scan": SCAN_CAP })), loaded.remaining()).await?;
             Ok((facts, missing()))
         })
@@ -236,8 +241,8 @@ pub async fn design_measure(args: Value, ctx: Ctx) -> Result<Value> {
             result["missingAssets"] = json!(missing);
         }
         Ok(result)
-    })
-    .await
+    });
+    bounded("design_measure", render_limit(1), work).await
 }
 
 /// One finding as requested.
@@ -450,8 +455,15 @@ pub async fn design_annotate(args: Value, ctx: Ctx) -> Result<Value> {
     // Thread ids are chosen once, so a retried call posts to the same threads.
     let thread_ids: Vec<String> = findings.iter().map(|_| uuid::Uuid::new_v4().to_string()).collect();
     let plan = AnnotatePlan { specs, findings, guides, out, post, max_width, columns, thread_ids };
+    let limit = annotate_limit(&plan);
     let (args, plan) = (&args, &plan);
-    on_rpc(&ctx, |scoped| annotate_on(scoped, args, plan)).await
+    bounded("design_annotate", limit, on_rpc(&ctx, |scoped| annotate_on(scoped, args, plan))).await
+}
+
+/// Every board and the sheet are rendered; posting comments adds one request time per finding.
+fn annotate_limit(plan: &AnnotatePlan) -> Duration {
+    let comments = if plan.post { Duration::from_millis(env_ms("CLAUDE_DESIGN_RPC_TIMEOUT_MS", 30_000)) * plan.findings.len() as u32 } else { Duration::ZERO };
+    render_limit(plan.specs.len() + 1) + comments
 }
 
 struct AnnotatePlan {
@@ -486,12 +498,15 @@ async fn annotate_on(scoped: Scoped, args: &Value, plan: &AnnotatePlan) -> Resul
         let size = board.size();
         let guides = &plan.guides[index];
         let findings = &plan.findings;
+        let label = &board.spec.label;
         let (found, image) = render_board(&browser, board, |loaded, _| async move {
+            phase::enter(format!("locating the findings on board {label}"));
             let resolved = loaded.page.evaluate_with_timeout(&call(RESOLVE, &json!({ "targets": targets })), loaded.remaining()).await?;
             let found = locate(&resolved, index, size);
             let boxes = overlay_boxes(&found, findings);
             loaded.page.evaluate_with_timeout(&call(OVERLAY, &json!({ "boxes": boxes, "guides": guides })), loaded.remaining()).await?;
             tokio::time::sleep(Duration::from_millis(150)).await;
+            phase::enter(format!("capturing board {label}"));
             let image = capture(&loaded.page, "png", Clip { x: 0.0, y: 0.0, width: size.0, height: size.1 }, loaded.remaining()).await?;
             Ok((found, image))
         })
@@ -545,6 +560,7 @@ async fn annotate_on(scoped: Scoped, args: &Value, plan: &AnnotatePlan) -> Resul
     };
     let out = plan.out.clone();
     let captured = with_rendered_page(&browser, Arc::new(assets), "sheet.html", &options, |loaded, _| async move {
+        phase::enter("capturing the review sheet");
         let capture_plan = capture_plan(&loaded.page_size, options.viewport, None);
         let image = capture(&loaded.page, "png", capture_plan.clip, loaded.remaining()).await?;
         if let Some(parent) = out.parent() {
@@ -595,6 +611,7 @@ async fn annotate_on(scoped: Scoped, args: &Value, plan: &AnnotatePlan) -> Resul
         result["projectId"] = json!(project_id);
     }
     if plan.post {
+        phase::enter("posting the findings as comments");
         result["comments"] = post_findings(&scoped, project_id.as_deref().unwrap_or_default(), plan, &boards, &located).await;
     }
     Ok(result)
