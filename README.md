@@ -22,6 +22,10 @@ is made by Claude Design on your account.
   `design_system_sync`) call the claude.ai APIs mapped in [docs/unofficial-api.md](docs/unofficial-api.md)
   and are covered by unit tests. They were checked live on 2026-12-15 (results in
   [section 4](docs/unofficial-api.md#4-what-the-mcp-write-tools-do-now) of that document).
+- The review tools (`design_measure`, `design_annotate`) render boards locally or from a design; the
+  comment tools (`design_comments`, `design_comment`, `design_comment_resolve`) use the comment
+  routes mapped in [section 2.7](docs/unofficial-api.md#27-comments-pinned-review-threads), checked
+  live on 2026-12-15.
 
 ## How it works
 
@@ -102,14 +106,53 @@ take many minutes, so turn off or raise your client's tool timeout.
 | `design_history` | Prompt turns with their cost |
 | `design_get` | Read one file |
 | `design_pull` | Download a design into a folder (or a zip) |
-| `design_preview` | Render a design page to a PNG (optional `clip`, `?query`/`#hash` paths) |
+| `design_preview` | Render a design page to a PNG at its declared board size (optional `clip`, `fullPage`, `?query`/`#hash` paths) |
+| `design_measure` | Layout facts of one board (a design file or a local HTML file): font sizes x weights, text left edges, numeric right edges, control heights under 44px, radii, colours |
+| `design_annotate` | Review sheet PNG: findings boxed and numbered on the real elements, guides, legend; `postComments: true` pins each finding as a comment |
+| `design_comments` | List a design's pinned comment threads with their board, anchor and replies |
+| `design_comment` | Pin a comment on the element a `selector`, `text` or `point` picks, or reply with `threadId` |
+| `design_comment_resolve` | Resolve (`resolved: false` reopens, `delete: true` deletes) a comment thread |
 | `design_delete` | Delete a design (`confirm: true`, only when the user asked) |
 | `design_system_list` | List your Design Systems |
 | `design_system_sync` | Publish a design-system package folder (`package.json` + `styles.css`) to a Design System and verify every file by SHA-256 |
 | `design_usage` | Today's Artifact publishes per account against the daily limit |
 
 Generation defaults to Opus 5.5 with extra effort; `model` and `effort` (`low`, `medium`, `high`,
-`extra`, `max`) change it per call.
+`extra`, `max`) change it per call. `design_history` returns whole replies; `replyChars` cuts them.
+
+## Design review
+
+`design_measure` and `design_annotate` render boards in the account's browser. A board is a file
+of a design (`path`, with `projectId` or `name`) or a local HTML file (`file`, for example a pulled
+`*.dc.html`; its folder is served with it, so `support.js` and `ds/` load). Its size is the
+`$preview` size the board declares, unless `width`/`height` say otherwise.
+
+```json
+{
+  "title": "Pick list v1 review",
+  "out": "./review.png",
+  "boards": [
+    { "file": "./pull/PickList-dark.dc.html", "label": "PickList · dark" },
+    { "path": "Main.dc.html", "label": "PickList · light" }
+  ],
+  "projectId": "<projectId>",
+  "guides": [{ "board": "PickList · dark", "x": 16, "label": "16" }],
+  "findings": [
+    { "n": 1, "board": "PickList · dark", "target": { "text": "Write a pick" }, "note": "Brand-filled header button is the loudest element", "severity": "P1" },
+    { "n": 2, "board": ["PickList · dark", "PickList · light"], "target": { "selector": "[aria-label=\"Filters\"]" }, "note": "Two tab rows push the first card down", "severity": "P2" },
+    { "n": 3, "board": "PickList · light", "target": { "rect": { "x": 0, "y": 600, "w": 390, "h": 120 } }, "all": false, "note": "Empty band" }
+  ]
+}
+```
+
+A `text` target is the smallest element that contains the text; `selector` takes any CSS selector
+(`all: true` boxes every match). Targets that match nothing or fall outside the board are listed in
+`unresolved` and marked in the legend. With `postComments: true` each finding is also pinned as a
+Claude Design comment on the same element. Claude Design reads open comments with its
+`read_comments` tool when a prompt asks it to address them, for example
+`design_iterate { prompt: "Apply the open comments on this design and publish." }`. Comments
+posted by this server are not "sent to Claude", so Claude answers in the conversation rather than
+replying in the threads. A title with Hangul switches the legend's fixed wording to Korean.
 
 ## CLI
 
@@ -121,6 +164,10 @@ claude-design-mcp create "A pricing page for a coffee subscription" "Coffee pric
 claude-design-mcp check <projectId>
 claude-design-mcp pull <projectId> ./out
 claude-design-mcp preview <projectId> ./shots 1280
+claude-design-mcp preview <projectId> ./shots --full-page
+claude-design-mcp measure ./pull/Main.dc.html
+claude-design-mcp annotate ./review.json --out ./review.png
+claude-design-mcp comments <projectId>
 claude-design-mcp sync ./my-design-system --timeout-ms 1500000
 claude-design-mcp call design_get '{"projectId":"<id>","path":"index.html"}'
 claude-design-mcp --help

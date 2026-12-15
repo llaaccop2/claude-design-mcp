@@ -73,8 +73,38 @@ claude-design-mcp login --account work --ws 'ws://127.0.0.1:9333/devtools/browse
 
 ## 도구
 
-도구 16개와 명령줄 사용법, 설정 변수는 [영문 README](README.md#tools)에 정리되어 있습니다. 기본 모델은
+도구 21개와 명령줄 사용법, 설정 변수는 [영문 README](README.md#tools)에 정리되어 있습니다. 기본 모델은
 Opus 5.5, 노력 수준은 엑스트라이며 호출마다 `model`, `effort`(`low`, `medium`, `high`, `extra`, `max`)로 바꿀 수 있습니다.
+`design_history`는 Claude의 답변을 자르지 않고 돌려주며, `replyChars`를 주면 그 길이로 자릅니다.
+`design_preview`는 보드가 선언한 크기(`$preview`)로 찍고, `fullPage: true`면 높이가 고정된 틀(예: 휴대폰 844px)을
+내용 높이만큼 늘려 전체를 찍습니다.
+
+## 디자인 검수
+
+| 도구 | 하는 일 |
+|---|---|
+| `design_measure` | 보드 하나(디자인의 파일 또는 로컬 HTML 파일)를 그려 글자 크기×굵기, 글자 왼쪽 시작선, 숫자 오른쪽 끝, 44px보다 낮은 버튼·링크·입력, 모서리 반경, 글자·배경 색을 셉니다 |
+| `design_annotate` | 발견 사항을 실제 요소 위에 빨간 네모와 번호로 표시하고, 파란 점선 기준선과 범례를 붙여 검수 그림 PNG 한 장으로 만듭니다. `postComments: true`면 각 발견을 같은 요소에 Claude Design 댓글로도 답니다 |
+| `design_comments` | 디자인의 댓글 스레드를 보드, 위치, 해결 여부, 답글과 함께 보여 줍니다 |
+| `design_comment` | `selector`, `text`, `point`로 고른 요소에 댓글을 고정하거나, `threadId`로 답글을 답니다 |
+| `design_comment_resolve` | 댓글 스레드를 해결합니다(`resolved: false`는 다시 열기, `delete: true`는 삭제) |
+
+보드는 디자인의 파일(`path`, `projectId` 또는 `name`과 함께)이나 로컬 HTML 파일(`file`, 예: 내려받은 `*.dc.html`)입니다.
+로컬 파일은 그 폴더를 함께 내보내므로 `support.js`와 `ds/`가 그대로 불러와집니다. 크기는 보드가 선언한 `$preview`
+크기를 쓰고, `width`/`height`로 바꿀 수 있습니다. 대상(`target`)은 `{selector}`(CSS 선택자), `{text}`(그 글자를 담은
+가장 작은 요소), `{rect: {x, y, w, h}}`(보드 CSS 픽셀) 중 하나이고, `all: true`면 일치하는 요소를 모두 표시합니다.
+찾지 못했거나 보드 밖에 있는 대상은 결과의 `unresolved`와 범례에 표시되며 조용히 빠지지 않습니다. 제목에 한글이
+있으면 범례 머리말도 한국어로 나옵니다.
+
+```sh
+claude-design-mcp measure ./pull/Main.dc.html
+claude-design-mcp annotate ./review.json --out ./review.png
+claude-design-mcp comments <projectId>
+```
+
+Claude Design은 프롬프트가 열린 댓글을 처리하라고 하면 `read_comments` 도구로 댓글을 읽고 고칩니다. 예를 들어
+`design_iterate { prompt: "Apply the open comments on this design and publish." }`처럼 보내면 됩니다. 이 서버가 단 댓글은
+"Claude에게 보내기" 상태가 아니므로, Claude는 댓글 스레드에 직접 답글을 달지 못하고 대화 안에서 답합니다.
 
 예전 Node.js판 `claude.design-mcp`와 같은 상태 폴더, 계정 목록, 아티팩트 색인, 기록 형식을 쓰므로
 기존 설정과 로그인된 프로필을 그대로 이어받습니다.

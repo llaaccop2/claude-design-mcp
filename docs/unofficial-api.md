@@ -360,6 +360,68 @@ Effort values: `low`, `medium`, `high`, `xhigh`, `max` (`fm=new uO(["low","mediu
 
 The live per-session rate limit is in `external_metadata.rate_limit_info` of `GET /v1/code/sessions/<cse>`.
 
+### 2.7 Comments (pinned review threads)
+
+**How it was made (2026-12-15).** On the second account, in a background tab of its own, a
+throw-away Design was opened; a comment was pinned on a board element through the web UI's comment
+mode, replied to, resolved and deleted while CDP recorded requests, response bodies and the frame
+WebSocket. The shell chunks the artifact page loads (`frame-shell-common-*`, `frame-shell-broker-*`,
+`frame-shell-comments-*`) and the Design type runtime (`artifact-type/app.js`, served from the frame
+host like any artifact file) were searched for the builders. Then every route was replayed with
+`fetch` from the page. The throw-away Design was deleted afterwards.
+
+The manifest (`GET /api/frame/<artifactId>`) carries `capabilities.comments: { composer_only: true,
+customAnchors: true }` and flags such as `commentsEnabled`, `commentsEmpty`, `commentPinsOutsideMode`
+and `commentClientIds`. The thread store belongs to the claude.ai shell. The Design canvas inside the
+frame only supplies anchors (`customAnchors`), through `claude.use("comments")`.
+
+All routes take `?org=<org>` and the `x-frame-*` headers from §1. The web app also sends
+`Accept: application/json, application/vnd.ant.frame-refusal+json`. Thread and comment ids are
+lowercase v4 uuids chosen by the client and sent as `id`. The shell retries a failed post with the
+same `id`, so a repeated call stays idempotent.
+
+**GET `/api/frame/comments/<artifactId>[?names=1|&include=photos]`** · `verified (captured)`
+Response `200 { v: 1, threads: [{ id: <threadId>, anchor: { path, x, y, pin?: {x, y}, label?, detail?, file, file_sha, path_unreadable? }, created_at, resolved_at?, comments: [{ id: <commentId>, author: { account: <accountHandle> }, text, created_at }] }], viewer: <accountHandle>, authoredByOthers }` with an `ETag`; the web app revalidates with `If-None-Match` (`304`). An artifact without threads answers `{ v: 1, threads: [] }`. The server fills `file` (the artifact's entry, `index.html` for a Design) and `file_sha`.
+Evidence: `frame-shell-common-*.js`: `` fetch(`/api/frame/comments/${encodeURIComponent(e)}?org=${…}${r?"&names=1":""}`,{credentials:"same-origin",headers:i?{...Xm,"If-None-Match":i}:Xm,…}) ``.
+
+**POST `/api/frame/comments/<artifactId>`** · `verified (live)` (web UI and replayed)
+New thread. Body `{ text, anchor, id: <threadId> }`. The web UI sent:
+```
+{ "text": "…", "id": "<threadId>",
+  "anchor": { "path": "#dc-root > div:nth-of-type(1) > div:nth-of-type(1) > button:nth-of-type(1) > dcf<fp>:nth-of-type(1) > dcf<fp>:nth-of-type(1) > dct:nth-of-type(8) > dce<fileHash><fx><fy>:nth-of-type(1)",
+              "x": 0.528, "y": 0.416, "pin": { "x": 0.5, "y": 0.5 },
+              "label": "<board title> › text \"OK\"", "detail": "Main.dc.html: #7:1/2 text \"OK\"", "path_unreadable": true } }
+```
+Response `201 { thread_id, comment_id, payload: <the list response>, authoredByOthers, outsideWriter }`.
+Limits from the shell's validator: `text` non-blank and at most 8,000 characters; `anchor.path` at most 1,024 bytes; `x`/`y` finite numbers from 0 to 1; `label` at most 128 and `detail` at most 512 characters. Optional body fields (`found in bundle`): `to_claude: true` (with `presence`, `host_handoff`, `host_taker`) or `to_resident: true` to send the comment to Claude at once (the composer's "Send to Claude" box), and `images`.
+Evidence: `frame-shell-broker-*.js`: `case"create":{…return t===null||e===null?Q("invalid","create takes {anchor: {path, x, y}, text}")…}` and `n.kind==="create"?{text:n.text,anchor:n.anchor,token:r,...i,...a}`.
+
+**Anchor model** (`artifact-type/app.js`, functions that build and parse anchors) · `verified (live)`
+`anchor.path` is a selector the canvas resolves. Its last segment is `dc<kind><data>:nth-of-type(1)`:
+- `dca<fileHash><fx><fy>`: a point on a board. `fx`/`fy` are fractions of the board as four digits (`round(f × 9999)`, `0000`–`9999`).
+- `<element path> > dce<fileHash><fx><fy>`: a point on an element. The element path starts at `#dc-root` (the element `support.js` puts in place of `<x-dc>` in a `.dc.html` board) and continues with `tag:nth-of-type(n)` segments, at most 8 in all. The web app inserts optional fingerprint (`dcf<…>`) and text-index (`dct:nth-of-type(n)`) segments before the last one. Without them the anchor still resolves.
+- Other kinds: `n` (sticky note), `o` (note area), `c` (canvas point, after `dcp<pageHash>`), `g` (area), `b` (multi-board box), `d`/`s` (board pixel points).
+- `<fileHash>` is a 53-bit `cyrb53` hash of the board's file name (`Main.dc.html`) over UTF-16 units, as 14 hex digits keeping the last 12.
+- `x`/`y` are the point as fractions of the viewer, and `pin` is the pin position inside the anchor. When `path` resolves, the canvas places the pin by `path`.
+Live: anchors built this way without fingerprints (an element path plus `dce…`, and a bare `dca…`) were pinned on the right element and board point in the web UI.
+
+**POST `/api/frame/comments/<artifactId>/<threadId>`** · `verified (live)`
+Reply. Body `{ text, id: <commentId> }`. Response `201 { thread_id, comment_id, payload }`. Replying to a resolved thread reopens it.
+
+**POST `/api/frame/comments/<artifactId>/<threadId>/resolve`** · `verified (live)`
+Body `{ resolved: true|false, from?: "card" }`; `false` reopens. Response `200 { thread_id, comment_id: "", payload }`. The list then shows `resolved_at`.
+
+**POST `/api/frame/comments/<artifactId>/<threadId>/delete`** · `verified (live)`
+Body `{}`. Deletes the thread with its replies. Response `200 { …, payload: { v: 1, threads: [] } }`. The web UI asks for confirmation first.
+
+**Other comment routes** · `found in bundle`
+`…/<threadId>/<commentId>/edit {text}`, `…/<threadId>/<commentId>/delete {}` (one comment; answered `404` when replayed), `…/<threadId>/<commentId>/to-claude {to_claude}` (send or unsend one comment), `…/<threadId>/move {anchor}`, `…/<threadId>/activate {activated}`, `POST /api/frame/comments/<artifactId>/to-claude {host_taker, threads?}` (send open threads to Claude), `GET|POST /api/frame/comments/<artifactId>/reads` (read state), `GET /api/frame/comments/<artifactId>/people` (mention candidates), `POST /api/frame/blob/<artifactId>/comment-image` (image upload).
+
+**Push signal** · `verified (captured)`: the frame WebSocket (`/api/frame/sync`, §2.1) sends `{"kind":"ctrl:comment","slug":<artifactId>}` after every comment change.
+
+**How Claude sees them** · `verified (live)`
+In a Design session, `mcp__claude-artifacts__read_comments {slug}` returns `{ notice, threads: [{ id, created_at, sent_by_user, anchor: { label, detail, file }, comment_count, last_comment_at, first_comment: { id, author_id, author_name, author_access, text, created_at, by_user } }] }`. Every text field is wrapped in an `<untrusted-comment-…>` tag. The anchor `path` is not shown, so `label` and `detail` are the only location hints Claude gets. The tool's notice tells Claude to act on threads with `sent_by_user: false` (posted without "Send to Claude") only when the user's own message asks. In that state `reply_comment` answers `403 "Claude is not activated on this thread"`.
+
 ---
 
 ## 3. Sequences the web app uses
@@ -460,3 +522,16 @@ supported mode.
 8. `rw=1` manifest: no `manageServer`.
 9. `design_iterate` on a Design made in the web app's chat: the turn ran in the chat's Cowork session and updated the artifact; the prompt is not in the chat transcript.
 10. `design_system_sync`: new system created and verified; an update reused its session; an unchanged package was skipped.
+11. Comments (§2.7): `design_comment` (text target) and `design_annotate { postComments: true }` pinned one comment each on a board element. Both pins showed on their elements in the web UI. A `design_iterate` (Sonnet, low effort, $0.15) asked to apply the open comments called `read_comments`, then `edit_version` with both changes. Its `reply_comment` calls were refused (`403`, threads not sent to Claude). `design_comment_resolve` resolved both threads; a reply reopened one.
+
+**Comment and review tools.** `design_comments` lists `GET /api/frame/comments/<id>` and maps each
+anchor's file hash back to a board file through the manifest. `design_comment` renders the board,
+resolves the target to an element below `#dc-root`, and posts `{text, anchor, id}` with an
+element anchor (`dca…` on the board when the target is outside a `.dc.html` root). The pin goes
+at the target's top-right corner, or at the given point. `label` is `<board> › <tag> "<text>"`
+and `detail` is the board file (with the finding's note for `design_annotate`), because those are
+what `read_comments` shows Claude.
+`design_comment_resolve` posts `…/resolve` or `…/delete`. `design_annotate { postComments }`
+posts one thread per finding the same way, with ids chosen before the call so a retry does not
+duplicate threads. No tool sets `to_claude`. To have Claude act on comments, ask it in a
+`design_iterate` prompt.
