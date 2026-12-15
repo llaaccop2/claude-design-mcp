@@ -75,6 +75,8 @@ claude-design-mcp login --account work --ws 'ws://127.0.0.1:9333/devtools/browse
 
 도구 21개와 명령줄 사용법, 설정 변수는 [영문 README](README.md#tools)에 정리되어 있습니다. 기본 모델은
 Opus 5.5, 노력 수준은 엑스트라이며 호출마다 `model`, `effort`(`low`, `medium`, `high`, `extra`, `max`)로 바꿀 수 있습니다.
+`design_iterate`도 `design_create`처럼 `attachments`(로컬 파일 경로 목록: 이미지, zip 등)를 받아 이어 보내는 프롬프트에
+첨부합니다(명령줄은 `--attach`).
 `design_history`는 Claude의 답변을 자르지 않고 돌려주며, `replyChars`를 주면 그 길이로 자릅니다.
 `design_preview`는 보드가 선언한 크기(`$preview`)로 찍고, `fullPage: true`면 높이가 고정된 틀(예: 휴대폰 844px)을
 내용 높이만큼 늘려 전체를 찍습니다.
@@ -96,7 +98,15 @@ Opus 5.5, 노력 수준은 엑스트라이며 호출마다 `model`, `effort`(`lo
 찾지 못했거나 보드 밖에 있는 대상은 결과의 `unresolved`와 범례에 표시되며 조용히 빠지지 않습니다. 제목에 한글이
 있으면 범례 머리말도 한국어로 나옵니다.
 
+그릴 때는 휴대폰처럼 스크롤바를 숨깁니다. 캡처에 스크롤바가 나오지 않고, 스크롤되는 틀은 스크롤바 폭을 잃지 않고
+보드 전체 폭으로 배치됩니다. 모든 단계에 시간 제한이 있어 멈춘 호출은 멈춘 단계를 적은 오류로 끝납니다. 보드 하나를
+그리는 데 90초가 넘으면 `board Main: render timed out after 90s while waiting for network idle on Main.dc.html
+(1 request in flight: https://…)`처럼, 호출 전체가 브라우저 세션·파일 읽기 여유에 보드당 90초를 더한 시간을 넘으면
+`design_measure timed out after 270s while starting the browser session of account main`처럼 알립니다.
+`design_preview`도 같은 방식으로 제한됩니다.
+
 ```sh
+claude-design-mcp iterate <projectId> "첨부한 화면처럼 맞춰 줘" --attach ./shot.png --effort low
 claude-design-mcp measure ./pull/Main.dc.html
 claude-design-mcp annotate ./review.json --out ./review.png
 claude-design-mcp comments <projectId>

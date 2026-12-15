@@ -98,7 +98,7 @@ take many minutes, so turn off or raise your client's tool timeout.
 | `design_login` | Open Chrome to sign in (`account` registers a new account) |
 | `design_list` | List your Design artifacts (`limit`, `details`, `detailsFor`, `includeDesignSystems`) |
 | `design_create` | Create a design from a prompt; pass `designSystem` or `withoutDesignSystem: true`; `attachments`, `model`, `effort`, `wait: false` |
-| `design_iterate` | Send a follow-up prompt to a design |
+| `design_iterate` | Send a follow-up prompt to a design; `attachments`, `model`, `effort`, `designSystem`, `wait: false` |
 | `design_variants` | Several variants of one prompt in parallel (at most 3 at once) |
 | `design_edit` | Literal string edits to one file, verified after the turn |
 | `design_check` | State of the latest turn: `generating`, `awaiting_input`, `done`, `no_output`, `interrupted`, `stalled` |
@@ -145,6 +145,14 @@ of a design (`path`, with `projectId` or `name`) or a local HTML file (`file`, f
 }
 ```
 
+Renders hide scrollbars, as a phone does: no capture shows one, and a scrolling frame lays out at
+the board's full width instead of losing a scrollbar's width. Every step is bounded, and a stuck
+call fails with the step it was in: a board render after 90 s (`board Main: render timed out after
+90s while waiting for network idle on Main.dc.html (1 request in flight: https://…)`), the whole
+call after the browser session and file loading allowance plus 90 s per board
+(`design_measure timed out after 270s while starting the browser session of account main`).
+`design_preview` is bounded the same way.
+
 A `text` target is the smallest element that contains the text; `selector` takes any CSS selector
 (`all: true` boxes every match). Targets that match nothing or fall outside the board are listed in
 `unresolved` and marked in the legend. With `postComments: true` each finding is also pinned as a
@@ -161,6 +169,7 @@ Every tool also runs from the command line:
 ```sh
 claude-design-mcp list --limit 5
 claude-design-mcp create "A pricing page for a coffee subscription" "Coffee pricing" --without-design-system
+claude-design-mcp iterate <projectId> "Match the attached screenshot" --attach ./shot.png --effort low
 claude-design-mcp check <projectId>
 claude-design-mcp pull <projectId> ./out
 claude-design-mcp preview <projectId> ./shots 1280
