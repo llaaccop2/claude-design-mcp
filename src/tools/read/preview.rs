@@ -72,7 +72,7 @@ pub fn pick_html_path<'a>(paths: impl Iterator<Item = &'a String> + Clone, expli
 }
 
 /// Re-key artifact assets canonically, enforcing the 300-file and 100 MiB preview limits.
-fn canonical_assets(assets: &Assets) -> Result<Assets> {
+pub(crate) fn canonical_assets(assets: &Assets) -> Result<Assets> {
     if assets.len() > MAX_FILE_COUNT {
         bail!("design_preview: project has {} files, exceeding the 300-file preview limit", assets.len());
     }
@@ -142,10 +142,11 @@ async fn preview_project(
     let out_dir = if out.is_some() { base_dir } else { base_dir.join(sanitize_name(project_name)) };
     let out_file = out_dir.join(preview_filename(&target_path, &suffix));
     let options = RenderOptions {
-        viewport: normalize_viewport(args.get("width"), args.get("height")),
+        viewport: board_viewport(args, assets.get(&required_key).map(|asset| String::from_utf8_lossy(&asset.bytes)).as_deref()),
         clip,
         suffix: suffix.clone(),
         budget: PREVIEW_TIMEOUT.saturating_sub(started.elapsed()),
+        full_page: args.get("fullPage").and_then(Value::as_bool) == Some(true),
     };
     let rendered = render_to_file(page.browser(), assets, &target_path, &out_file, &options).await?;
     let mut result = json!({
@@ -160,6 +161,13 @@ async fn preview_project(
         result["missingAssets"] = json!(rendered.missing_assets);
     }
     Ok(result)
+}
+
+/// `width`/`height`, each defaulting to the size a `.dc.html` board declares (`$preview`), then 1440x900.
+pub fn board_viewport(args: &Value, html: Option<&str>) -> (i64, i64) {
+    let declared = html.and_then(crate::tools::review::preview_size);
+    let pick = |key: &str, fallback: Option<f64>| args.get(key).filter(|value| !value.is_null()).cloned().or_else(|| fallback.map(|size| json!(size)));
+    normalize_viewport(pick("width", declared.map(|size| size.0)).as_ref(), pick("height", declared.map(|size| size.1)).as_ref())
 }
 
 pub fn path_text(path: &Path) -> String {
@@ -187,6 +195,15 @@ mod tests {
         assert_ne!(preview_filename("a.html", "?a"), preview_filename("a.html", "#a"));
         let long = preview_filename("a.html", &format!("#{}", "x".repeat(100)));
         assert_eq!(long.len(), "a.html-".len() + 48 + 1 + 12 + ".png".len());
+    }
+
+    #[test]
+    fn previews_boards_at_their_declared_size() {
+        let html = r#"<script data-props='{"$preview":{"width":390,"height":844}}'></script>"#;
+        assert_eq!(board_viewport(&json!({}), Some(html)), (390, 844));
+        assert_eq!(board_viewport(&json!({ "width": 1024 }), Some(html)), (1024, 844));
+        assert_eq!(board_viewport(&json!({}), Some("<html>")), (1440, 900));
+        assert_eq!(board_viewport(&json!({}), None), (1440, 900));
     }
 
     #[test]

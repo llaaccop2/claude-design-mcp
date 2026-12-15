@@ -265,6 +265,59 @@ pub async fn load_artifact_assets(project_id: &str, manifest: &Manifest) -> Resu
     Ok((assets, errors, blob_paths))
 }
 
+const LOCAL_MAX_FILES: usize = 300;
+const LOCAL_MAX_BYTES: u64 = 100 * 1024 * 1024;
+
+/// The files of a local document's folder, so a pulled `*.dc.html` renders with its `support.js`,
+/// `ds/` and images: every file below the document's directory, skipping dot-entries and
+/// `node_modules`, at most 300 files and 100 MiB. Returns the assets and the document's key.
+pub fn load_local_assets(document: &std::path::Path) -> Result<(Assets, String)> {
+    let document = std::path::absolute(document)?;
+    if !document.is_file() {
+        bail!("not a file: {}", document.display());
+    }
+    let root = document.parent().ok_or_else(|| anyhow::anyhow!("no folder for {}", document.display()))?.to_path_buf();
+    let mut files = Vec::new();
+    collect_local_files(&root, &root, &mut files)?;
+    let total: u64 = files.iter().map(|(_, size)| size).sum();
+    if files.len() > LOCAL_MAX_FILES || total > LOCAL_MAX_BYTES {
+        bail!("{} holds {} files ({} bytes); a local render serves at most {LOCAL_MAX_FILES} files and 100 MiB", root.display(), files.len(), total);
+    }
+    let mut assets = Assets::default();
+    for (path, _) in files {
+        let key = local_key(&root, &path);
+        let bytes = std::fs::read(&path)?;
+        assets.insert(key.clone(), Asset { content_type: asset_content_type(None, &key), path: key, bytes });
+    }
+    Ok((assets, local_key(&root, &document)))
+}
+
+fn local_key(root: &std::path::Path, path: &std::path::Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    nfc(&relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+fn collect_local_files(root: &std::path::Path, dir: &std::path::Path, files: &mut Vec<(std::path::PathBuf, u64)>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == "node_modules" {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect_local_files(root, &entry.path(), files)?;
+        } else if kind.is_file() {
+            files.push((entry.path(), entry.metadata()?.len()));
+            if files.len() > LOCAL_MAX_FILES {
+                bail!("{} holds more than {LOCAL_MAX_FILES} files; a local render serves at most {LOCAL_MAX_FILES}", root.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Point `/_blob/<id>` references of a text file at the downloaded blob, relative to the file.
 pub fn rewrite_artifact_blobs(rel: &str, asset: &Asset, blob_paths: &[String]) -> Vec<u8> {
     if !TEXT_FILE.is_match(rel) || rel.starts_with("_blob/") {
@@ -341,6 +394,23 @@ mod tests {
     fn redacts_download_urls() {
         let url = "https://p.frame.claudeusercontent.com/_f/v1/project/a.css?__frame_t=secret";
         assert_eq!(redact_url(&format!("failed {url}"), url), "failed /_f/v1/project/a.css");
+    }
+
+    #[test]
+    fn loads_a_local_document_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("ds/brand")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join("Board.dc.html"), "<html></html>").unwrap();
+        std::fs::write(dir.path().join("support.js"), "x").unwrap();
+        std::fs::write(dir.path().join("ds/brand/tokens.json"), "{}").unwrap();
+        std::fs::write(dir.path().join(".thumbnail"), "skip").unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "skip").unwrap();
+        let (assets, key) = load_local_assets(&dir.path().join("Board.dc.html")).unwrap();
+        assert_eq!(key, "Board.dc.html");
+        assert_eq!(assets.keys().cloned().collect::<Vec<_>>(), ["Board.dc.html", "ds/brand/tokens.json", "support.js"]);
+        assert_eq!(assets.get("support.js").unwrap().content_type, "text/javascript");
+        assert!(load_local_assets(&dir.path().join("missing.html")).is_err());
     }
 
     #[test]

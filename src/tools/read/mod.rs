@@ -1,11 +1,11 @@
 //! The artifacts backend's read-side tools: listing, files, conversation state, history, usage,
 //! deletion, pulls and previews.
 
-mod assets;
+pub(crate) mod assets;
 mod history_tool;
-mod preview;
+pub(crate) mod preview;
 mod pull;
-mod render;
+pub(crate) mod render;
 mod thumbnail;
 mod usage;
 
@@ -25,7 +25,7 @@ pub use pull::design_pull;
 pub use usage::design_usage;
 
 /// Run `f` on the account's background claude.ai page (headless session, no operation page).
-async fn on_rpc<T, F, Fut>(ctx: &Ctx, f: F) -> Result<T>
+pub(crate) async fn on_rpc<T, F, Fut>(ctx: &Ctx, f: F) -> Result<T>
 where
     F: Fn(Scoped) -> Fut,
     Fut: Future<Output = Result<T>>,

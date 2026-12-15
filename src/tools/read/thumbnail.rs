@@ -58,6 +58,7 @@ pub async fn write_thumbnail(browser: &Arc<Browser>, root: &Path, assets: Assets
         clip: Some(Clip { x: 0.0, y: 0.0, width: VIEWPORT.0 as f64, height: VIEWPORT.1 as f64 }),
         suffix: String::new(),
         budget: TIMEOUT,
+        full_page: false,
     };
     let rendered = async { render_to_file(browser, Arc::new(assets), &document, &tmp, &options).await.and_then(|_| Ok(std::fs::rename(&tmp, &target)?)) };
     match rendered.await {

@@ -135,13 +135,38 @@ pub struct Rendered {
     pub missing_assets: Vec<String>,
 }
 
-/// Render settings: viewport, optional clip, URL suffix (`?query`/`#hash`) and time budget.
+/// Render settings: viewport, optional clip, URL suffix (`?query`/`#hash`), time budget and
+/// whether to grow fixed-height frames (a phone board's 844px) to their content first.
 pub struct RenderOptions {
     pub viewport: (i64, i64),
     pub clip: Option<Clip>,
     pub suffix: String,
     pub budget: Duration,
+    pub full_page: bool,
 }
+
+/// Grow every clipping or scrolling box whose content is taller than it, with its ancestors, so the
+/// whole content lays out in the document; returns the new document size.
+const EXPAND_PAGE: &str = r#"(() => {
+  const root = document.documentElement;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let grown = 0;
+    for (const el of document.querySelectorAll('body, body *')) {
+      if (el.scrollHeight <= el.clientHeight + 1 || !/(auto|scroll|hidden|clip)/.test(getComputedStyle(el).overflowY)) continue;
+      for (let e = el; e && e !== root; e = e.parentElement) {
+        const style = e.style;
+        style.setProperty('height', 'auto', 'important');
+        style.setProperty('max-height', 'none', 'important');
+        style.setProperty('overflow', 'visible', 'important');
+        style.setProperty('flex-shrink', '0', 'important');
+        if (getComputedStyle(e).flexBasis !== 'auto') style.setProperty('flex-basis', 'auto', 'important');
+      }
+      grown += 1;
+    }
+    if (grown === 0) break;
+  }
+  return { width: root.scrollWidth, height: root.scrollHeight };
+})()"#;
 
 #[derive(Default)]
 struct RouteState {
@@ -318,7 +343,10 @@ fn remaining(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
 }
 
-async fn capture(page: &Page, format: &str, clip: Clip, timeout: Duration) -> Result<Vec<u8>> {
+/// A PNG/JPEG of `clip` (CSS px at scale 1). Background pages of an external browser can be frozen
+/// by tab lifecycle management, which stalls captures; the page is marked active first.
+pub async fn capture(page: &Page, format: &str, clip: Clip, timeout: Duration) -> Result<Vec<u8>> {
+    let _ = page.send_with_timeout("Page.setWebLifecycleState", json!({ "state": "active" }), timeout.min(Duration::from_secs(3))).await;
     let params = json!({
         "format": format,
         "captureBeyondViewport": true,
@@ -330,16 +358,34 @@ async fn capture(page: &Page, format: &str, clip: Clip, timeout: Duration) -> Re
     Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
 }
 
-/// The rendering steps on an attached page whose requests the router answers.
-async fn render_on(
-    page: &Page,
-    state: &Mutex<RouteState>,
-    target_url: &str,
-    out_file: &Path,
-    tmp_file: &Path,
-    options: &RenderOptions,
-    deadline: Instant,
-) -> Result<Rendered> {
+/// A loaded page handed to the [`with_rendered_page`] callback.
+pub struct Loaded {
+    pub page: Page,
+    /// `{ width, height }` of the document (scroll size).
+    pub page_size: Value,
+    /// When the render attempt must be done.
+    pub deadline: Instant,
+}
+
+impl Loaded {
+    /// Time left in the render budget (at least 1 ms, so a zero timeout never means "no timeout").
+    pub fn remaining(&self) -> Duration {
+        remaining(self.deadline).max(Duration::from_millis(1))
+    }
+}
+
+fn fatal_missing(state: &Mutex<RouteState>) -> Result<()> {
+    let missing = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).fatal_missing.clone();
+    if missing.is_empty() { Ok(()) } else { Err(missing_assets_error(&missing)) }
+}
+
+/// Load the document on an attached page whose requests the router answers, wait for network idle
+/// and fonts, then run `f` on it. Missing documents, stylesheets or scripts fail the attempt.
+async fn render_on<T, F, Fut>(page: &Page, state: &Mutex<RouteState>, target_url: &str, options: &RenderOptions, deadline: Instant, f: F) -> Result<T>
+where
+    F: FnOnce(Loaded) -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
     page.set_viewport(options.viewport.0 as u32, options.viewport.1 as u32, 1.0).await?;
     page.goto_with_timeout(&format!("{target_url}{}", options.suffix), remaining(deadline).max(Duration::from_millis(1))).await?;
     wait_for_network_idle(page, state, deadline).await?;
@@ -349,39 +395,60 @@ async fn render_on(
     }
     tokio::time::sleep(Duration::from_millis(400)).await;
     let page_size = page.evaluate("({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })").await?;
-    let fatal = |state: &Mutex<RouteState>| state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).fatal_missing.clone();
-    let missing = fatal(state);
-    if !missing.is_empty() {
-        return Err(missing_assets_error(&missing));
-    }
-    let plan = capture_plan(&page_size, options.viewport, options.clip);
-    if let Some(parent) = out_file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let image = capture(page, image_format(out_file), plan.clip, remaining(deadline).max(Duration::from_millis(1))).await?;
-    let missing = fatal(state);
-    if !missing.is_empty() {
-        return Err(missing_assets_error(&missing));
-    }
+    fatal_missing(state)?;
+    let value = f(Loaded { page: page.clone(), page_size, deadline }).await?;
+    fatal_missing(state)?;
     if remaining(deadline).is_zero() {
         return Err(attempt_timeout_error(options.budget));
     }
-    std::fs::write(tmp_file, image)?;
-    std::fs::rename(tmp_file, out_file)?;
-    let missing_assets = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).missing.clone();
-    Ok(Rendered { page_size, captured_size: plan.captured_size, truncated: plan.truncated, missing_assets })
+    Ok(value)
 }
 
 /// Render `target_path` (a canonical key of `assets`) to `out_file` (PNG, or JPEG for `.jpg`/`.jpeg`)
 /// in a fresh browser context of `browser`; the page and context are closed afterwards.
 pub async fn render_to_file(browser: &Arc<Browser>, assets: Arc<Assets>, target_path: &str, out_file: &Path, options: &RenderOptions) -> Result<Rendered> {
+    let tmp_file = tmp_path(out_file);
+    let tmp = &tmp_file;
+    let outcome = with_rendered_page(browser, assets, target_path, options, |mut loaded, missing_assets| async move {
+        if options.full_page {
+            let grown = loaded.page.evaluate_with_timeout(EXPAND_PAGE, loaded.remaining()).await?;
+            let height = positive_integer(grown.get("height"), options.viewport.1).clamp(options.viewport.1, MAX_CAPTURE_HEIGHT as i64);
+            loaded.page.set_viewport(options.viewport.0 as u32, height as u32, 1.0).await?;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            loaded.page_size = loaded.page.evaluate("({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })").await?;
+        }
+        let plan = capture_plan(&loaded.page_size, options.viewport, options.clip);
+        if let Some(parent) = out_file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let image = capture(&loaded.page, image_format(out_file), plan.clip, loaded.remaining()).await?;
+        std::fs::write(tmp, image)?;
+        std::fs::rename(tmp, out_file)?;
+        Ok(Rendered { page_size: loaded.page_size, captured_size: plan.captured_size, truncated: plan.truncated, missing_assets: missing_assets() })
+    })
+    .await;
+    if tmp_file.exists()
+        && let Err(error) = std::fs::remove_file(&tmp_file)
+    {
+        log_event("preview.tmp_remove_failed", json!({ "path": tmp_file.to_string_lossy(), "error": error.to_string() }));
+    }
+    outcome
+}
+
+/// Load `target_path` (a canonical key of `assets`) in a fresh browser context of `browser` and run
+/// `f` on the loaded page. `f` also gets a function listing the non-fatal missing assets so far.
+/// One render runs at a time per process; the page and its context are closed afterwards.
+pub async fn with_rendered_page<T, F, Fut>(browser: &Arc<Browser>, assets: Arc<Assets>, target_path: &str, options: &RenderOptions, f: F) -> Result<T>
+where
+    F: FnOnce(Loaded, Box<dyn Fn() -> Vec<String> + Send>) -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
     let deadline = Instant::now() + options.budget;
     let _turn = tokio::time::timeout(remaining(deadline), RENDER_LOCK.lock()).await.map_err(|_| attempt_timeout_error(options.budget))?;
     let target_key = canonical_map_key(target_path)?;
     let target_url = encoded_project_url(target_path);
     let context = browser.send("Target.createBrowserContext", json!({}), None).await?;
     let context_id = context.get("browserContextId").and_then(Value::as_str).ok_or_else(|| anyhow!("Target.createBrowserContext returned no id"))?.to_string();
-    let tmp_file = tmp_path(out_file);
     let outcome = async {
         let created = browser.send("Target.createTarget", json!({ "url": "about:blank", "browserContextId": context_id, "background": true }), None).await?;
         let target_id = created.get("targetId").and_then(Value::as_str).ok_or_else(|| anyhow!("Target.createTarget returned no targetId"))?.to_string();
@@ -396,7 +463,11 @@ pub async fn render_to_file(browser: &Arc<Browser>, assets: Arc<Assets>, target_
                 browser.send("Network.enable", json!({}), Some(&session)).await?;
                 browser.send("Network.setBypassServiceWorker", json!({ "bypass": true }), Some(&session)).await?;
                 browser.send("Fetch.enable", json!({ "patterns": [{ "urlPattern": "*" }] }), Some(&session)).await?;
-                match tokio::time::timeout(remaining(deadline), render_on(&page, &state, &target_url, out_file, &tmp_file, options, deadline)).await {
+                let listed = state.clone();
+                let missing: Box<dyn Fn() -> Vec<String> + Send> =
+                    Box::new(move || listed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).missing.clone());
+                let callback = |loaded| f(loaded, missing);
+                match tokio::time::timeout(remaining(deadline), render_on(&page, &state, &target_url, options, deadline, callback)).await {
                     Ok(result) => result,
                     Err(_) => Err(attempt_timeout_error(options.budget)),
                 }
@@ -419,11 +490,6 @@ pub async fn render_to_file(browser: &Arc<Browser>, assets: Arc<Assets>, target_
         .and_then(|result| result)
     {
         log_event("context.close_failed", json!({ "error": format!("{error:#}") }));
-    }
-    if tmp_file.exists()
-        && let Err(error) = std::fs::remove_file(&tmp_file)
-    {
-        log_event("preview.tmp_remove_failed", json!({ "path": tmp_file.to_string_lossy(), "error": error.to_string() }));
     }
     outcome
 }
