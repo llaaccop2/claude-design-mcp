@@ -136,6 +136,7 @@ fn iterate_args(args: &Value) -> Result<IterateArgs> {
         prompt,
         request,
         effort: resolve_effort(js::optional_text(args.get("effort"))),
+        attachments: resolve_attachments(args.get("attachments"))?,
         design_system: js::optional_text(args.get("designSystem")),
         wait: wait_arg(args),
         timeout_ms: js::number_or(args.get("timeoutMs"), 240_000.0),
@@ -150,7 +151,7 @@ pub async fn design_create(args: Value, ctx: Ctx) -> Result<Value> {
     flow::create(&env, create).await
 }
 
-/// `design_iterate`: a follow-up prompt on an idle artifact.
+/// `design_iterate`: a follow-up prompt on an idle artifact, with optional attachments.
 pub async fn design_iterate(args: Value, ctx: Ctx) -> Result<Value> {
     let iterate = iterate_args(&args)?;
     let env = Live::connect(&ctx.account).await?;
@@ -285,6 +286,9 @@ mod tests {
         let args = iterate_args(&json!({ "projectId": " p ", "prompt": "q", "designSystem": "Brand", "timeoutMs": 1000 })).unwrap();
         assert_eq!((args.project_id.as_str(), args.design_system.as_deref(), args.timeout_ms), ("p", Some("Brand"), 1000.0));
         assert_eq!(iterate_args(&json!({ "projectId": "p", "prompt": "q", "designSystem": null })).unwrap().design_system, None);
+        let missing = std::env::temp_dir().join("claude-design-mcp-missing-attachment.png");
+        let error = iterate_args(&json!({ "projectId": "p", "prompt": "q", "attachments": [missing.to_string_lossy()] })).unwrap_err().to_string();
+        assert_eq!(error, format!("attachment not found: {}", missing.display()));
     }
 
     #[test]

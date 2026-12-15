@@ -95,7 +95,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Local file paths (e.g. screenshots) uploaded with the initial prompt; artifacts backend, new artifacts only."
+          "description": "Local file paths (images, zip, ...) uploaded with the prompt; a reused artifact gets them with its follow-up."
         },
         "caller": {
           "type": "object"
@@ -112,7 +112,7 @@
   },
   {
     "name": "design_iterate",
-    "description": "Follow-up prompt; designSystem reselects if picker exists. wait:false submits async.",
+    "description": "Follow-up prompt; designSystem reselects if picker exists. attachments uploads local files with it. wait:false submits async.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -121,6 +121,13 @@
         },
         "prompt": {
           "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Local file paths (images, zip, ...) uploaded with the prompt."
         },
         "wait": {
           "type": "boolean"

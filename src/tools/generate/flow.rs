@@ -110,6 +110,8 @@ pub struct IterateArgs {
     pub prompt: String,
     pub request: ModelRequest,
     pub effort: String,
+    /// Local files uploaded as Cowork attachments and sent with the prompt.
+    pub attachments: Vec<PathBuf>,
     pub design_system: Option<String>,
     pub wait: bool,
     pub timeout_ms: f64,
@@ -300,14 +302,12 @@ pub(crate) async fn create<E: Env>(env: &E, args: CreateArgs) -> Result<Value> {
                 .await?;
         }
         if let Some(project_id) = existing {
-            if !args.attachments.is_empty() {
-                bail!("attachments need a new artifact, but \"{name}\" already exists; use a new name or fresh: true");
-            }
             let iterate_args = IterateArgs {
                 project_id,
                 prompt: args.prompt.clone(),
                 request: args.request.clone(),
                 effort: args.effort.clone(),
+                attachments: args.attachments.clone(),
                 design_system: args.choice.design_system().map(str::to_string),
                 wait: args.wait,
                 timeout_ms: args.reuse_timeout_ms,
@@ -423,7 +423,8 @@ struct Target {
 
 /// `design_iterate`: refuse while a turn runs (or the chat refuses sends), then post the follow-up
 /// prompt to the artifact's Cowork session (a chat's backing `workspace_session_id`), switching its
-/// model and effort first when they differ and binding the Design System when asked.
+/// model and effort first when they differ, binding the Design System when asked and uploading
+/// the attachments first (an upload failure sends nothing).
 pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<String, Value>> {
     let args = &args;
     let project_id = args.project_id.as_str();
@@ -475,12 +476,13 @@ pub(crate) async fn iterate<E: Env>(env: &E, args: IterateArgs) -> Result<Map<St
             echo.insert("designSystem".into(), json!(name));
             system_id = Some(id);
         }
+        let attachments = upload_attachments(ops, &args.attachments).await?;
         let baseline = artifact_signature(&ops.get_manifest(project_id).await?.files);
         let before = ops.real_prompt_count(session_id).await?;
         let (set_model, set_effort) = session_changes(&target.state, &settings);
         let text = with_publish_guidance(&args.prompt);
         let context = prompt_context(project_id, ArtifactNote::Existing, system_id.as_deref());
-        send_prompt(ops, &Prompt { session_id, text: &text, context: Some(&context), attachments: &[], set_model, set_effort }).await?;
+        send_prompt(ops, &Prompt { session_id, text: &text, context: Some(&context), attachments: &attachments, set_model, set_effort }).await?;
         ops.confirm_submitted(session_id, before).await?;
         set_permission_mode(env, ops, project_id, Some(session_id)).await;
         let (location, patch, workspace, count) = match (chat_id, target.chat_humans) {
@@ -915,11 +917,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn reuse_refuses_attachments() {
+    async fn reuse_sends_the_attachments_with_the_follow_up() {
         let fake = Fake { by_name: Some("existing".into()), ..Fake::default() };
         let args = CreateArgs { reuse_by_name: true, name: "Card".into(), attachments: vec![PathBuf::from("a.png")], ..create_args(without()) };
-        let error = create(&&fake, args).await.unwrap_err().to_string();
-        assert_eq!(error, "attachments need a new artifact, but \"Card\" already exists; use a new name or fresh: true");
+        let result = create(&&fake, args).await.unwrap();
+        assert_eq!((result["projectId"].as_str(), result["reused"].as_bool()), (Some("existing"), Some(true)));
+        assert_eq!(fake.bodies("events")[0]["events"][0]["payload"]["file_attachments"], json!([{ "file_name": "a.png" }]));
     }
 
     #[tokio::test]
@@ -984,10 +987,32 @@ pub(crate) mod tests {
             prompt: "change".into(),
             request: parse_model_request("opus-5.5").unwrap(),
             effort: "extra".into(),
+            attachments: Vec::new(),
             design_system: None,
             wait: false,
             timeout_ms: 240_000.0,
         }
+    }
+
+    #[tokio::test]
+    async fn iterate_uploads_attachments_and_sends_them_with_the_prompt() {
+        let fake = Fake::default();
+        let args = IterateArgs { attachments: vec![PathBuf::from("dir").join("shot.png"), PathBuf::from("ref.jpg")], ..iterate_args() };
+        iterate(&&fake, args).await.unwrap();
+        let calls = fake.calls();
+        let from = calls.iter().position(|call| call == "upload:shot.png").unwrap();
+        assert_eq!(calls[from..from + 4], ["upload:shot.png", "upload:ref.jpg", "baseline", "events"]);
+        let events = fake.bodies("events")[0]["events"].clone();
+        assert_eq!(events.as_array().unwrap().len(), 1);
+        assert_eq!(events[0]["payload"]["file_attachments"], json!([{ "file_name": "shot.png" }, { "file_name": "ref.jpg" }]));
+    }
+
+    #[tokio::test]
+    async fn a_failed_iterate_upload_sends_nothing() {
+        let fake = Fake { fail: vec![("upload".into(), "upload refused".into())], ..Fake::default() };
+        let args = IterateArgs { attachments: vec![PathBuf::from("shot.png")], ..iterate_args() };
+        assert_eq!(iterate(&&fake, args).await.unwrap_err().to_string(), "upload refused");
+        assert!(!fake.calls().contains(&"events".to_string()));
     }
 
     #[tokio::test]

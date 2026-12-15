@@ -15,7 +15,7 @@ pub const USAGE: &str = "usage: claude-design-mcp [<command> ...]
   list [--details] [--limit N] [--design-systems]
   list-systems                      list Design Systems
   create <prompt> [name] [--no-wait] [--model M] [--effort E] [--design-system NAME | --without-design-system] [--attach FILE]...
-  iterate <projectId> <prompt...> [--no-wait] [--model M] [--effort E] [--design-system NAME]
+  iterate <projectId> <prompt...> [--no-wait] [--model M] [--effort E] [--design-system NAME] [--attach FILE]...
   pull <projectId|name> [dir] [--zip]
   preview <projectId|name> [dir] [width] [--full-page]
   measure <file.html> | <projectId> <path>
@@ -88,10 +88,10 @@ fn generate_flags(create: bool) -> HashMap<&'static str, Flag> {
         ("--model", option("model")),
         ("--effort", option("effort")),
         ("--design-system", option("designSystem")),
+        ("--attach", Flag { key: "attachments", value: None, multiple: true, number: false }),
     ]);
     if create {
         flags.insert("--without-design-system", switch("withoutDesignSystem", true));
-        flags.insert("--attach", Flag { key: "attachments", value: None, multiple: true, number: false });
     }
     flags
 }
@@ -291,6 +291,9 @@ mod tests {
         assert_eq!(positional, vec!["a prompt"]);
         assert_eq!(flags["attachments"], json!(["x.png", "y.png"]));
         assert_eq!(flags["wait"], json!(false));
+        let iterate: Vec<String> = ["id", "use", "it", "--attach", "shot.png"].iter().map(|s| s.to_string()).collect();
+        let (positional, flags) = parse_flags(&iterate, &generate_flags(false)).unwrap();
+        assert_eq!((positional.len(), &flags["attachments"]), (3, &json!(["shot.png"])));
         assert!(parse_flags(&["--bogus".to_string()], &generate_flags(false)).is_err());
         assert!(parse_flags(&["--model".to_string()], &generate_flags(false)).is_err());
         assert!(parse_flags(&["--without-design-system".to_string()], &generate_flags(false)).is_err());
