@@ -1,5 +1,6 @@
 //! `design_history`: the prompt turns of an artifact (including ones typed in claude.ai), each with
-//! the start of its reply and, for Cowork sessions, its result status and cost.
+//! its reply (whole, or its first `replyChars` UTF-16 units) and, for Cowork sessions, its result
+//! status and cost.
 
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -35,6 +36,19 @@ fn text_content(content: Option<&Value>) -> String {
     }
 }
 
+/// A reply, cut to `limit` UTF-16 units when a limit is given.
+fn reply_text(text: &str, limit: Option<usize>) -> &str {
+    match limit {
+        Some(limit) => utf16_prefix(text, limit),
+        None => text,
+    }
+}
+
+/// `replyChars`: a positive number cuts replies; absent, 0 or anything else keeps them whole.
+fn reply_limit(args: &Value) -> Option<usize> {
+    args.get("replyChars").and_then(Value::as_f64).filter(|limit| limit.is_finite() && *limit >= 1.0).map(|limit| limit as usize)
+}
+
 fn prompt_turn(text: &str, ts: Value, index: usize) -> Value {
     json!({ "index": index, "ts": ts, "text": utf16_prefix(text, 8000), "origin": origin(text), "reply": null, "result": null })
 }
@@ -57,7 +71,7 @@ fn prompt_ts(event: &Value) -> Value {
 
 /// Turns of a Cowork session from its oldest-first events. Each result's cost is the session total
 /// minus the total before its prompt.
-fn cowork_turns(events: &[Value]) -> Vec<Value> {
+fn cowork_turns(events: &[Value], reply_limit: Option<usize>) -> Vec<Value> {
     let mut turns: Vec<Value> = Vec::new();
     let mut total = 0.0;
     let mut baseline = 0.0;
@@ -75,7 +89,7 @@ fn cowork_turns(events: &[Value]) -> Vec<Value> {
                 if let Some(turn) = turns.last_mut()
                     && !text.is_empty()
                 {
-                    turn["reply"] = json!(utf16_prefix(&text, 500));
+                    turn["reply"] = json!(reply_text(&text, reply_limit));
                 }
             }
             Some("result") => {
@@ -115,7 +129,7 @@ fn cowork_turns(events: &[Value]) -> Vec<Value> {
 }
 
 /// Turns of a chat: human messages start turns, the assistant's text becomes the reply.
-fn chat_turns(messages: &[Value]) -> Vec<Value> {
+fn chat_turns(messages: &[Value], reply_limit: Option<usize>) -> Vec<Value> {
     let mut ordered: Vec<&Value> = messages.iter().collect();
     ordered.sort_by_key(|message| message.get("index").and_then(Value::as_i64).unwrap_or(0));
     let mut turns: Vec<Value> = Vec::new();
@@ -130,7 +144,7 @@ fn chat_turns(messages: &[Value]) -> Vec<Value> {
                 if let Some(turn) = turns.last_mut()
                     && !text.is_empty()
                 {
-                    turn["reply"] = json!(utf16_prefix(&text, 500));
+                    turn["reply"] = json!(reply_text(&text, reply_limit));
                 }
             }
             _ => {}
@@ -150,6 +164,7 @@ pub async fn design_history(args: Value, ctx: Ctx) -> Result<Value> {
         anyhow::bail!("projectId is required");
     }
     let project_id = project_id.as_str();
+    let reply_limit = reply_limit(&args);
     on_rpc(&ctx, |scoped| async move {
         let entry = index::entry(project_id).unwrap_or_default();
         let chat_id = entry.get("chatId").and_then(Value::as_str).filter(|id| !id.is_empty());
@@ -163,7 +178,7 @@ pub async fn design_history(args: Value, ctx: Ctx) -> Result<Value> {
                 "surface": "chat",
                 "sessionId": entry.get("sessionId").cloned().unwrap_or(Value::Null),
                 "chatId": chat_id,
-                "turns": chat_turns(&messages),
+                "turns": chat_turns(&messages, reply_limit),
             }));
         }
         let session_id = resolve_session_id(&scoped, project_id).await?.ok_or_else(|| anyhow!("no Cowork session found for artifact {project_id}"))?;
@@ -174,7 +189,7 @@ pub async fn design_history(args: Value, ctx: Ctx) -> Result<Value> {
             "surface": "cowork",
             "sessionId": session_id,
             "chatId": null,
-            "turns": cowork_turns(&events),
+            "turns": cowork_turns(&events, reply_limit),
         }))
     })
     .await
@@ -208,7 +223,7 @@ mod tests {
             prompt(7, "Sync the attached materialized design-system package."),
             result(8, 1.0, 0),
         ];
-        let turns = cowork_turns(&events);
+        let turns = cowork_turns(&events, None);
         assert_eq!(turns.len(), 3);
         assert_eq!(turns[0]["ts"], "2025-10-09T14:00:00.000Z");
         assert_eq!(turns[0]["reply"], "working");
@@ -219,6 +234,17 @@ mod tests {
         assert_eq!(turns[2]["origin"], "mcp-sync");
         assert_eq!(turns[2]["result"], Value::Null, "a zero-turn result is not the turn's result");
         assert_eq!(turns[2]["index"], 2);
+    }
+
+    #[test]
+    fn replies_are_whole_unless_limited() {
+        let long = "가".repeat(900);
+        let events = vec![prompt(1, "make"), assistant(2, &long), result(3, 0.1, 1)];
+        assert_eq!(cowork_turns(&events, None)[0]["reply"].as_str().unwrap().chars().count(), 900);
+        assert_eq!(cowork_turns(&events, Some(500))[0]["reply"].as_str().unwrap().chars().count(), 500);
+        assert_eq!(reply_limit(&json!({ "replyChars": 200 })), Some(200));
+        assert_eq!(reply_limit(&json!({ "replyChars": 0 })), None);
+        assert_eq!(reply_limit(&json!({})), None);
     }
 
     #[test]
@@ -237,7 +263,7 @@ mod tests {
             json!({ "index": 0, "sender": "assistant", "content": [{ "type": "text", "text": "prep" }] }),
             json!({ "index": 3, "sender": "system", "content": [] }),
         ];
-        let turns = chat_turns(&messages);
+        let turns = chat_turns(&messages, None);
         assert_eq!(turns, vec![json!({ "index": 0, "ts": "2026-01-01T00:00:00Z", "text": "make", "origin": "unknown", "reply": "done", "result": null })]);
     }
 
